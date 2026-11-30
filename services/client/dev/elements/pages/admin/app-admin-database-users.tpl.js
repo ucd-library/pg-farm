@@ -105,6 +105,7 @@ export function render() {
             .users=${this.users} 
             instance=${this.dataCtl.db?.instance?.name || ''}
             .currentUser=${this.dataCtl.currentUser}
+            @remove-public-user=${this._onRemovePublicUser}
             ></admin-database-user-table>
         </div>
       </div>

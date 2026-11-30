@@ -176,10 +176,17 @@ export default class AdminDatabaseUserTable extends Mixin(LitElement)
   }
 
   /**
-   * @description Callback for when the 'remove' button is clicked for a user
+   * @description Callback for when the 'remove' button is clicked for a user.
+   * The public user can only be removed by disabling it at the instance level, so for that
+   * user a 'remove-public-user' event is dispatched for the parent page to handle instead.
    * @param {Object} user - The user object to remove
+   * @returns {void}
    */
   _onRemoveUserButtonClick(user) {
+    if ( user?.pgFarmUser?.type === 'PUBLIC' ) {
+      this.dispatchEvent(new CustomEvent('remove-public-user', {bubbles: true, composed: true}));
+      return;
+    }
     if ( this.queryCtl?.schema.exists() ){
       this.rmFromObject = 'schema';
     } else {

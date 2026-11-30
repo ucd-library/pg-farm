@@ -184,29 +184,7 @@ export default class AppAdminDatabaseUsers extends Mixin(LitElement)
     const username = window.APP_CONFIG?.publicUser?.username || 'pgfarm-public';
 
     if ( this.publicUserEnabled ) {
-      // get the current permission summary so we can show what will be removed
-      this.publicUserUpdating = true;
-      this.AppStateModel.showLoading();
-      const r = await this.InstanceModel.disablePublicUser(this.orgName, instanceName, {dryRun: true});
-      this.AppStateModel.hideLoading();
-      this.publicUserUpdating = false;
-      if ( r.state === 'error' ) {
-        this.AppStateModel.showError({
-          message: 'Unable to load public user permissions',
-          error: r.error
-        });
-        return;
-      }
-
-      this.AppStateModel.showDialogModal({
-        title: 'Disable Public User',
-        actions: [
-          {text: 'Cancel', value: 'dismiss', invert: true, color: 'secondary'},
-          {text: 'Disable Public User', value: 'db-disable-public-user', color: 'secondary', disableOnLoading: true}
-        ],
-        content: publicUserDisableConfirmation(r.payload?.summary, instanceName),
-        actionCallback: this._onPublicUserModalAction
-      });
+      await this.showDisablePublicUserModal();
       return;
     }
 
@@ -219,6 +197,48 @@ export default class AppAdminDatabaseUsers extends Mixin(LitElement)
       content: publicUserEnableConfirmation(instanceName, username),
       actionCallback: this._onPublicUserModalAction
     });
+  }
+
+  /**
+   * @description Fetches a dry-run permission summary for the public user and opens the
+   * 'Disable Public User' confirmation dialog showing what will be removed.
+   * @returns {Promise<void>}
+   */
+  async showDisablePublicUserModal() {
+    const instanceName = this.dataCtl?.db?.instance?.name;
+
+    this.publicUserUpdating = true;
+    this.AppStateModel.showLoading();
+    const r = await this.InstanceModel.disablePublicUser(this.orgName, instanceName, {dryRun: true});
+    this.AppStateModel.hideLoading();
+    this.publicUserUpdating = false;
+    if ( r.state === 'error' ) {
+      this.AppStateModel.showError({
+        message: 'Unable to load public user permissions',
+        error: r.error
+      });
+      return;
+    }
+
+    this.AppStateModel.showDialogModal({
+      title: 'Disable Public User',
+      actions: [
+        {text: 'Cancel', value: 'dismiss', invert: true, color: 'secondary'},
+        {text: 'Disable Public User', value: 'db-disable-public-user', color: 'secondary', disableOnLoading: true}
+      ],
+      content: publicUserDisableConfirmation(r.payload?.summary, instanceName),
+      actionCallback: this._onPublicUserModalAction
+    });
+  }
+
+  /**
+   * @description Handler for the 'remove-public-user' event from the user table (trash button
+   * on the public user row).  Behaves the same as unchecking the public user checkbox.
+   * @returns {Promise<void>}
+   */
+  async _onRemovePublicUser() {
+    if ( this.publicUserUpdating || !this.publicUserEnabled ) return;
+    await this.showDisablePublicUserModal();
   }
 
   /**
