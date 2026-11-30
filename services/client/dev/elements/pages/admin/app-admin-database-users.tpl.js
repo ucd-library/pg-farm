@@ -77,6 +77,7 @@ export function render() {
               The public user lets anyone connect with shared, publicly documented credentials and enables anonymous REST API access.
               This setting applies to <strong>all databases</strong> on instance <strong>${db?.instance?.name || ''}</strong>.
               Disabling it removes all of the public user's permissions.
+              For more information, see the <a href="/docs/public-user-account">public access documentation</a>.
             </p>
           </div>
           <div class='heading'>
