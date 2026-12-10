@@ -70,6 +70,28 @@ program.command('stop <org/instance>')
     instance.stop(instanceName, opts);
   });
 
+program.command('backup <org/instance>')
+  .description('Backup all databases on a postgres instance. Instance admins are limited to one '+
+    'on demand backup per day '+print.dbAdminOnlyMsg())
+  .option('-w, --wait', 'Wait for the backup to complete')
+  .action((instanceName, opts, cmd) => {
+    instance.backup(instanceName, cmd.optsWithGlobals());
+  });
+
+program.command('backup-status <org/instance>')
+  .description('Show backup location, last backup and recent backup history '+print.dbAdminOnlyMsg())
+  .action((instanceName, opts, cmd) => {
+    instance.backupStatus(instanceName, cmd.optsWithGlobals());
+  });
+
+program.command('backup-location <org/instance> [gsPath]')
+  .description('Show or set a custom gs:// backup location (bucket must be in the PG Farm region and '+
+    'grant the PG Farm backup service account access). See /docs/database-backups '+print.dbAdminOnlyMsg())
+  .option('-c, --clear', 'Revert to the PG Farm backup location')
+  .action((instanceName, gsPath, opts, cmd) => {
+    instance.backupLocation(instanceName, gsPath, cmd.optsWithGlobals());
+  });
+
 // System admin commands
 if( isAdmin() ) {
   program.command('create')
@@ -81,22 +103,23 @@ if( isAdmin() ) {
       instance.create(options);
     });
 
-  program.command('backup <org/instance>')
-    .description('Backup postgres instance')
-    .action(instanceName => {
-      instance.backup(instanceName);
-    });
-
   program.command('archive <org/instance>')
-    .description('Archive postgres instance')
-    .action(instanceName => {
-      instance.archive(instanceName);
+    .description('Archive postgres instance.  Backs up to the instance archive folder then stops the instance')
+    .option('-w, --wait', 'Wait for the archive to complete')
+    .action((instanceName, opts, cmd) => {
+      instance.archive(instanceName, cmd.optsWithGlobals());
     });
 
   program.command('restore <org/instance>')
-    .description('Restore postgres instance from archive')
-    .action(instanceName => {
-      instance.restore(instanceName);
+    .description('Restore postgres instance from a backup.  Defaults to the last successful backup. '+
+      'All databases on the instance are overwritten')
+    .option('-p, --period <period>', 'Backup period to restore, YYYY-MM (or archive) in the current backup location')
+    .option('-l, --location <gsUrl>', 'Full gs:// backup folder to restore from, overrides --period')
+    .option('-d, --disk-size <size>', 'Size of the restore work disk, ex: 50Gi.  Default is based on the backup size')
+    .option('-w, --wait', 'Wait for the restore to complete')
+    .option('-y, --yes', 'Skip the confirmation prompt')
+    .action((instanceName, opts, cmd) => {
+      instance.restore(instanceName, cmd.optsWithGlobals());
     });
 
   program.command('resize <org/instance> <size>')

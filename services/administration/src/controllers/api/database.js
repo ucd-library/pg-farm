@@ -1,5 +1,5 @@
 import {Router} from 'express';
-import {database, pgRest, instance, user, organization, admin} from '../../../../models/index.js';
+import {database, pgRest, instance, user, organization, admin, backup} from '../../../../models/index.js';
 import keycloak from '../../../../lib/keycloak.js';
 import handleError from '../handle-errors.js';
 import {middleware as contextMiddleware, requireContext} from '../../../../lib/context.js';
@@ -170,8 +170,10 @@ router.get('/:organization/:database',
     let {organization, database, instance} = req.context;
 
     let publicUserEnabled = false;
+    let lastBackupAt = null;
     if( instance?.instance_id ) {
       publicUserEnabled = await pgClient.isPublicUserEnabled(instance.instance_id);
+      lastBackupAt = (await backup.getLastBackupSummary(instance.instance_id))?.completedAt || null;
     }
 
     let resp = {
@@ -193,7 +195,8 @@ router.get('/:organization/:database',
         name : instance?.name,
         state : instance?.state,
         id : instance?.instance_id,
-        publicUserEnabled
+        publicUserEnabled,
+        lastBackupAt
       }
     };
 

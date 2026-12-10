@@ -1,0 +1,81 @@
+#! /usr/bin/env node
+/**
+ * Fake 'gcloud storage' cli for backup job runner tests.  Simulates a GCS bucket using
+ * a JSON state file (FAKE_GCS_STATE) mapping gs:// urls to object content.  Each call
+ * is appended to FAKE_GCS_LOG.
+ */
+const fs = require('fs');
+const path = require('path');
+
+const stateFile = process.env.FAKE_GCS_STATE;
+const logFile = process.env.FAKE_GCS_LOG;
+let args = process.argv.slice(2).filter(a => a !== '--quiet' && !a.startsWith('--impersonate'));
+fs.appendFileSync(logFile, JSON.stringify(args)+'\n');
+
+let state = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+const save = () => fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+const fail = msg => { process.stderr.write(msg+'\n'); process.exit(1); };
+
+if( args[0] === 'auth' ) process.exit(0);
+if( args[0] !== 'storage' ) fail('unsupported: '+args.join(' '));
+args.shift();
+let cmd = args.shift();
+// gcloud accepts gs://bucket/object#generation urls, the object name excludes the generation
+args = args.map(a => a.startsWith('gs://') ? a.replace(/#\d+$/, '') : a);
+
+if( cmd === 'cp' ) {
+  let dest = args.pop();
+  for( let src of args ) {
+    if( src.startsWith('gs://') ) {
+      if( !(src in state) ) fail('No URLs matched: '+src);
+      fs.writeFileSync(path.join(dest, path.basename(src)), state[src]);
+    } else {
+      state[dest.replace(/\/$/, '')+'/'+path.basename(src)] = fs.readFileSync(src, 'utf-8');
+    }
+  }
+  save();
+} else if( cmd === 'objects' && args[0] === 'list' ) {
+  let prefix = args[1].replace(/\/\*\*$/, '')+'/';
+  // match real gcloud output: storage_url includes a #generation suffix, size is a number
+  let items = Object.keys(state).filter(k => k.startsWith(prefix)).map(url => {
+    let [, bucket, name] = url.match(/^gs:\/\/([^/]+)\/(.*)$/);
+    return {
+      bucket,
+      name,
+      storage_url : url+'#1774383296088938',
+      size : state[url].length,
+      crc32c_hash : Buffer.from('crc-'+state[url].length).toString('base64')
+    };
+  });
+  if( !items.length ) fail('ERROR: (gcloud.storage.objects.list) One or more URLs matched no objects.');
+  process.stdout.write(JSON.stringify(items));
+} else if( cmd === 'rm' ) {
+  let recursive = args[0] === '-r';
+  if( recursive ) args.shift();
+  for( let url of args ) {
+    if( recursive ) {
+      Object.keys(state).filter(k => k.startsWith(url+'/')).forEach(k => delete state[k]);
+    } else {
+      if( !(url in state) ) fail('No URLs matched: '+url);
+      delete state[url];
+    }
+  }
+  save();
+} else if( cmd === 'mv' ) {
+  let dest = args.pop().replace(/\/$/, '');
+  for( let src of args ) {
+    state[dest+'/'+path.basename(src)] = state[src];
+    delete state[src];
+  }
+  save();
+} else if( cmd === 'ls' ) {
+  let prefix = args[0].replace(/\/$/, '')+'/';
+  let children = new Set();
+  Object.keys(state).filter(k => k.startsWith(prefix)).forEach(k => {
+    let rest = k.slice(prefix.length);
+    children.add(prefix + (rest.includes('/') ? rest.split('/')[0]+'/' : rest));
+  });
+  process.stdout.write([...children].join('\n')+'\n');
+} else {
+  fail('unsupported: '+cmd);
+}

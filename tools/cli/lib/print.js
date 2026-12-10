@@ -10,6 +10,10 @@ class Print {
     this.dbUsers = this.dbUsers.bind(this);
     this.publicUserSummary = this.publicUserSummary.bind(this);
     this.publicUserReport = this.publicUserReport.bind(this);
+    this.backupStatus = this.backupStatus.bind(this);
+    this.backupConfig = this.backupConfig.bind(this);
+    this.backupRecord = this.backupRecord.bind(this);
+    this.backupReport = this.backupReport.bind(this);
   }
 
 
@@ -328,6 +332,132 @@ class Print {
           let c = row.summary.counts || {};
           console.log(`  Permissions: ${c.write || 0} WRITE, ${c.read || 0} READ table/view(s)`);
         }
+      }
+    }
+  }
+
+  /**
+   * @method formatBytes
+   * @description human readable byte size
+   *
+   * @param {Number} bytes
+   *
+   * @returns {String}
+   */
+  formatBytes(bytes) {
+    if( bytes === null || bytes === undefined ) return 'unknown';
+    let units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    bytes = Number(bytes);
+    while( bytes >= 1024 && i < units.length-1 ) {
+      bytes /= 1024;
+      i++;
+    }
+    return bytes.toFixed(i === 0 ? 0 : 1)+units[i];
+  }
+
+  /**
+   * @method formatDate
+   * @description date string or 'never'
+   *
+   * @param {String} date
+   *
+   * @returns {String}
+   */
+  formatDate(date) {
+    return date ? new Date(date).toLocaleString() : 'never';
+  }
+
+  /**
+   * @method backupStatusColor
+   * @description colorize a backup status
+   *
+   * @param {String} status
+   *
+   * @returns {String}
+   */
+  backupStatusColor(status) {
+    if( status === 'COMPLETED' ) return colors.green(status);
+    if( status === 'FAILED' ) return colors.red(status);
+    if( status === 'SKIPPED' ) return colors.yellow(status);
+    if( status === 'RUNNING' ) return colors.cyan(status);
+    return status || '';
+  }
+
+  /**
+   * @method backupConfig
+   * @description Print an instance backup location config
+   *
+   * @param {Object} cfg
+   */
+  backupConfig(cfg={}) {
+    console.log(`Backup location: ${cfg.root}${cfg.isCustom ? colors.cyan(' (custom)') : ' (PG Farm)'}`);
+    if( cfg.isCustom && cfg.updatedBy ) {
+      console.log(colors.gray(`  Set by ${cfg.updatedBy} on ${this.formatDate(cfg.updatedAt)}`));
+    }
+    if( cfg.serviceAccount ) {
+      console.log(colors.gray(`  Backup service account: ${cfg.serviceAccount}`));
+      console.log(colors.gray(`  Custom buckets must be in ${cfg.region}`));
+    }
+  }
+
+  /**
+   * @method backupRecord
+   * @description Print a single backup/restore record
+   *
+   * @param {Object} r
+   */
+  backupRecord(r={}) {
+    console.log();
+    console.log(`${r.type} ${this.backupStatusColor(r.status)} (${r.trigger}${r.requestedBy ? ', '+r.requestedBy : ''})`);
+    console.log(`  Location: ${r.location}`);
+    console.log(`  Started: ${this.formatDate(r.startedAt)}, completed: ${this.formatDate(r.completedAt)}`);
+    if( r.dbSizeBytes !== null && r.dbSizeBytes !== undefined ) {
+      console.log(`  Database size: ${this.formatBytes(r.dbSizeBytes)}${r.dumpSizeBytes ? ', backup size: '+this.formatBytes(r.dumpSizeBytes) : ''}`);
+    }
+    if( r.message ) {
+      console.log(`  ${r.status === 'FAILED' ? colors.red(r.message) : colors.yellow(r.message)}`);
+    }
+  }
+
+  /**
+   * @method backupStatus
+   * @description Print the instance backup status
+   *
+   * @param {Object} status
+   */
+  backupStatus(status={}) {
+    this.backupConfig(status.config);
+    console.log(`Last successful backup: ${status.lastBackup ? this.formatDate(status.lastBackup.completedAt)+' ('+status.lastBackup.location+')' : 'never'}`);
+    if( status.userBackup?.rateLimited && !status.userBackup.allowed ) {
+      console.log(colors.yellow(`Next on demand backup allowed after ${this.formatDate(status.userBackup.nextAllowedAt)}`));
+    }
+    if( status.running?.length ) {
+      console.log(colors.cyan(`${status.running[0].type} currently running`));
+    }
+    if( status.history?.length ) {
+      console.log();
+      console.log('History:');
+      status.history.forEach(r => this.backupRecord(r));
+    }
+  }
+
+  /**
+   * @method backupReport
+   * @description Print the admin backup report
+   *
+   * @param {Array<Object>} rows
+   */
+  backupReport(rows=[]) {
+    for( let row of rows ) {
+      let name = (row.organization || '_')+'/'+row.instance;
+      console.log(`${name} [${row.state}] ${this.backupStatusColor(row.lastStatus) || colors.gray('no backups')}`);
+      console.log(`  Last success: ${this.formatDate(row.lastSuccessAt)}${row.dbSizeBytes !== null ? ', size: '+this.formatBytes(row.dbSizeBytes) : ''}`);
+      if( row.customLocation ) {
+        console.log(`  Custom location: ${row.customLocation}`);
+      }
+      if( row.lastMessage && row.lastStatus !== 'COMPLETED' ) {
+        console.log(colors.gray(`  ${row.lastMessage}`));
       }
     }
   }

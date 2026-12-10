@@ -13,7 +13,9 @@ class AdminStore extends BaseStore {
       CONNECTIONS_UPDATE : 'admin-connections-update',
       CONNECTION_LOG_UPDATE : 'admin-connection-log-update',
       UCD_IAM_PROFILE_UPDATE : 'admin-ucd-iam-profile-update',
-      PUBLIC_USER_REPORT_UPDATE : 'admin-public-user-report-update'
+      PUBLIC_USER_REPORT_UPDATE : 'admin-public-user-report-update',
+      BACKUP_REPORT_UPDATE : 'admin-backup-report-update',
+      BACKUP_RUN_UPDATE : 'admin-backup-run-update'
     };
   }
 
@@ -22,6 +24,22 @@ class AdminStore extends BaseStore {
       payloadUtils.generate(ido, payload),
       this.data.actions,
       this.events.PUBLIC_USER_REPORT_UPDATE
+    );
+  }
+
+  onBackupReportUpdate(ido, payload) {
+    this._set(
+      payloadUtils.generate(ido, payload),
+      this.data.actions,
+      this.events.BACKUP_REPORT_UPDATE
+    );
+  }
+
+  onBackupRunUpdate(ido, payload) {
+    this._set(
+      payloadUtils.generate(ido, payload),
+      this.data.actions,
+      this.events.BACKUP_RUN_UPDATE
     );
   }
 

@@ -200,42 +200,16 @@ class AdminModel {
 
   /**
    * @method restoreInstance
-   * @description Restores a database instance from a backup.  This will
-   * start the instance in restoring state and then run the restore on the
-   * pg-helper container.
+   * @description Restores a database instance from a backup.  See backup.restore().
+   * Starts the instance in the RESTORING state and runs a restore k8s job.
    *
    * @param {String|Object} ctx context object or string
+   * @param {Object} opts see backup.restore()
    *
    * @returns {Promise}
    **/
-  async restoreInstance(ctx) {
-    // start the instance in restoring state
-    await this.models.instance.start(ctx, {
-      isRestoring: true
-    });
-
-    // wait for the instance to accept connections
-    let instance = ctx.instance;
-    await utils.waitUntil(instance.hostname, instance.port);
-
-    // run the restore on the pg-helper container
-    return this.models.backup.remoteRestore(ctx);
-  }
-
-  /**
-   * @method archiveInstance
-   * @description Archives an instance.  This will call the archive function
-   * on the pg-helper container.  The pg-helper container will set the
-   * instance state to ARCHIVING, stop all pgRest services, and then run the
-   * pg_dump for each database, check that all backups have synced to GCS, and
-   * then set the instance state to ARCHIVE.
-   *
-   * @param {String|Object} ctx
-   *
-   * @returns {Promise}
-   **/
-  async archiveInstance(ctx) {
-    await this.models.instance.remoteArchive(ctx);
+  async restoreInstance(ctx, opts={}) {
+    return this.models.backup.restore(ctx, opts);
   }
 
   /**
@@ -361,6 +335,12 @@ class AdminModel {
 
     for( let instance of active ) {
       if( instance.availability === 'ALWAYS' ) {
+        continue;
+      }
+
+      // never sleep an instance while a backup/restore job is using it
+      if( await this.models.backup.isRunning(instance.instance_id) ) {
+        logger.info('Backup running, skipping sleep check for instance', instance.hostname, ctx.logSignal);
         continue;
       }
 

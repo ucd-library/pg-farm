@@ -8,7 +8,7 @@ import {getMetricsText} from './controllers/metrics.js';
 import config from '../../lib/config.js';
 import logger from '../../lib/logger.js';
 import keycloak from '../../lib/keycloak.js';
-import {admin} from '../../models/index.js';
+import {admin, backup} from '../../models/index.js';
 import { logReqMiddleware } from '@ucd-lib/logger';
 import './lib/cron/index.js';
 
@@ -41,5 +41,10 @@ app.use('/api', api);
 
 app.listen(config.service.port, () => {
   logger.info('PG Farm Admin service listening on port '+config.service.port);
-  admin.initSchema();
+  admin.initSchema()
+    .then(() => {
+      // resolve backup/restore jobs left running by a prior admin service process
+      if( config.k8s.enabled ) return backup.reconcileRunning();
+    })
+    .catch(e => logger.error('Admin service init failed', e));
 });

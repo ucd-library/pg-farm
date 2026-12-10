@@ -2,9 +2,10 @@ import {Router} from 'express';
 import keycloak from '../../../../lib/keycloak.js';
 import handleError from '../handle-errors.js';
 import pgClient from '../../../../lib/pg-admin-client.js';
-import { admin, user, publicUser } from '../../../../models/index.js';
+import { admin, user, publicUser, backup } from '../../../../models/index.js';
 import {createContext} from '../../../../lib/context.js';
 import config from '../../../../lib/config.js';
+import logger from '../../../../lib/logger.js';
 import {middleware as contextMiddleware} from '../../../../lib/context.js';
 
 const router = Router();
@@ -90,6 +91,47 @@ router.get('/public-user-report', keycloak.protect('admin'), async (req, res) =>
     }
 
     res.json(resp);
+  } catch(e) {
+    handleError(res, e);
+  }
+});
+
+/**
+ * Backup report.  Lists all instances with their backup location, last backup attempt
+ * and last successful backup.
+ */
+router.get('/backups', keycloak.protect('admin'), async (req, res) => {
+  try {
+    let rows = await pgClient.getBackupReport();
+    res.json(rows.map(row => ({
+      organization : row.organization_name,
+      instance : row.instance_name,
+      state : row.state,
+      customLocation : row.custom_gcs_path,
+      lastStatus : row.last_status,
+      lastTrigger : row.last_trigger,
+      lastStartedAt : row.last_started_at,
+      lastMessage : row.last_message,
+      lastSuccessAt : row.last_success_at,
+      lastSuccessLocation : row.last_success_location,
+      dbSizeBytes : row.last_db_size_bytes !== null ? Number(row.last_db_size_bytes) : null,
+      dumpSizeBytes : row.last_dump_size_bytes !== null ? Number(row.last_dump_size_bytes) : null
+    })));
+  } catch(e) {
+    handleError(res, e);
+  }
+});
+
+/**
+ * Run the monthly backup of all instances now.  Runs async, check the backup report
+ * for progress.
+ */
+router.post('/backups/run', keycloak.protect('admin'), async (req, res) => {
+  try {
+    let ctx = await createContext({requestor: req.user?.username || 'pgfarm:admin'});
+    backup.backupAll(ctx)
+      .catch(e => logger.error('Backup all failed', e));
+    res.status(202).json({started: true});
   } catch(e) {
     handleError(res, e);
   }

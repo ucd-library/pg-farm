@@ -105,6 +105,55 @@ class AdminService extends BaseService {
     return this.store.data.actions.get(id);
   }
 
+  /**
+   * @method backupReport
+   * @description Get the backup report for all instances
+   *
+   * @returns {Promise<Object>}
+   */
+  async backupReport() {
+    let ido = {action: 'backup-report'};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/backups`,
+      fetchOptions: {
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onBackupReportUpdate(ido, {request}),
+      onLoad: payload => this.store.onBackupReportUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onBackupReportUpdate(ido, {error})
+    });
+
+    return this.store.data.actions.get(id);
+  }
+
+  /**
+   * @method runBackups
+   * @description Start the monthly backup of all instances now
+   *
+   * @returns {Promise<Object>}
+   */
+  async runBackups() {
+    let ido = {action: 'backup-run'};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/backups/run`,
+      fetchOptions: {
+        method : 'POST',
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onBackupRunUpdate(ido, {request}),
+      onLoad: payload => this.store.onBackupRunUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onBackupRunUpdate(ido, {error})
+    });
+
+    return this.store.data.actions.get(id);
+  }
+
   async updateUcdIamProfile(user) {
     let ido = {action: 'update-ucd-iam-profile', user};
     let id = payload.getKey(ido);

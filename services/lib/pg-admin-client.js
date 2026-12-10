@@ -1126,6 +1126,257 @@ class PgFarmAdminClient {
     return resp.rows[0]?.last_rotated_at;
   }
 
+
+  /**
+   * @method createBackupRecord
+   * @description Create a new instance backup/restore run record.
+   *
+   * @param {Object} record
+   * @param {String} record.instanceId instance id
+   * @param {String} record.type BACKUP or RESTORE
+   * @param {String} record.status RUNNING, COMPLETED, FAILED or SKIPPED.  Default RUNNING
+   * @param {String} record.trigger CRON, USER or ADMIN
+   * @param {String} record.requestedBy username of requestor
+   * @param {String} record.period YYYY-MM backup period
+   * @param {String} record.location gs:// url of the backup period folder
+   * @param {Boolean} record.customLocation true if location is a user supplied bucket
+   * @param {String} record.message optional message
+   *
+   * @returns {Promise<Object>} new record row
+   */
+  async createBackupRecord(record={}) {
+    let resp = await client.query(`
+      INSERT INTO ${config.adminDb.tables.INSTANCE_BACKUP}
+        (instance_id, type, status, trigger, requested_by, period, location, custom_location, message)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      RETURNING *
+    `, [
+      record.instanceId,
+      record.type || 'BACKUP',
+      record.status || 'RUNNING',
+      record.trigger,
+      record.requestedBy || null,
+      record.period,
+      record.location || null,
+      record.customLocation === true,
+      record.message || null
+    ]);
+    return resp.rows[0];
+  }
+
+  /**
+   * @method updateBackupRecord
+   * @description Update an instance backup record.  Only the provided properties are updated.
+   *
+   * @param {String} backupId instance_backup_id
+   * @param {Object} props column name/value pairs. Allowed: status, location, custom_location,
+   * job_name, db_size_bytes, dump_size_bytes, completed_at, message
+   *
+   * @returns {Promise<Object>} updated row
+   */
+  async updateBackupRecord(backupId, props={}) {
+    const allowed = ['status', 'location', 'custom_location', 'job_name', 'db_size_bytes',
+      'dump_size_bytes', 'completed_at', 'message'];
+
+    let sets = [], params = [];
+    for( let key in props ) {
+      if( !allowed.includes(key) ) {
+        throw new Error('Invalid backup record property: '+key);
+      }
+      params.push(props[key]);
+      sets.push(`${key} = $${params.length}`);
+    }
+    if( !sets.length ) return null;
+
+    params.push(backupId);
+    let resp = await client.query(`
+      UPDATE ${config.adminDb.tables.INSTANCE_BACKUP}
+      SET ${sets.join(', ')}
+      WHERE instance_backup_id = $${params.length}
+      RETURNING *
+    `, params);
+    return resp.rows[0];
+  }
+
+  /**
+   * @method getBackupRecord
+   * @description Get an instance backup record by id
+   *
+   * @param {String} backupId instance_backup_id
+   *
+   * @returns {Promise<Object|null>}
+   */
+  async getBackupRecord(backupId) {
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+      WHERE instance_backup_id = $1
+    `, [backupId]);
+    return resp.rows[0] || null;
+  }
+
+  /**
+   * @method getLastBackup
+   * @description Get the most recent backup record for an instance
+   *
+   * @param {String} instanceId instance id
+   * @param {Object} opts
+   * @param {String|Array<String>} opts.status filter by status(es)
+   * @param {String} opts.type BACKUP or RESTORE.  Default BACKUP
+   * @param {Array<String>} opts.trigger filter by trigger(s)
+   *
+   * @returns {Promise<Object|null>}
+   */
+  async getLastBackup(instanceId, opts={}) {
+    let params = [instanceId, opts.type || 'BACKUP'];
+    let where = ['instance_id = $1', 'type = $2'];
+
+    if( opts.status ) {
+      let status = Array.isArray(opts.status) ? opts.status : [opts.status];
+      params.push(status);
+      where.push(`status::text = ANY($${params.length})`);
+    }
+    if( opts.trigger ) {
+      let trigger = Array.isArray(opts.trigger) ? opts.trigger : [opts.trigger];
+      params.push(trigger);
+      where.push(`trigger::text = ANY($${params.length})`);
+    }
+
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+      WHERE ${where.join(' AND ')}
+      ORDER BY started_at DESC
+      LIMIT 1
+    `, params);
+    return resp.rows[0] || null;
+  }
+
+  /**
+   * @method getBackupHistory
+   * @description Get recent backup and restore records for an instance
+   *
+   * @param {String} instanceId instance id
+   * @param {Object} opts
+   * @param {Number} opts.limit max records.  Default 10
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getBackupHistory(instanceId, opts={}) {
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+      WHERE instance_id = $1
+      ORDER BY started_at DESC
+      LIMIT $2
+    `, [instanceId, opts.limit || 10]);
+    return resp.rows;
+  }
+
+  /**
+   * @method getRunningBackups
+   * @description Get all backup/restore records in the RUNNING state
+   *
+   * @param {Object} opts
+   * @param {String} opts.instanceId optional instance id filter
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getRunningBackups(opts={}) {
+    let params = [];
+    let where = `status = 'RUNNING'`;
+    if( opts.instanceId ) {
+      params.push(opts.instanceId);
+      where += ` AND instance_id = $1`;
+    }
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+      WHERE ${where}
+      ORDER BY started_at ASC
+    `, params);
+    return resp.rows;
+  }
+
+  /**
+   * @method getBackupConfig
+   * @description Get the backup configuration for an instance
+   *
+   * @param {String} instanceId instance id
+   *
+   * @returns {Promise<Object>} {gcs_path, updated_by, updated_at}.  gcs_path is null for the default bucket
+   */
+  async getBackupConfig(instanceId) {
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP_CONFIG}
+      WHERE instance_id = $1
+    `, [instanceId]);
+    return resp.rows[0] || {instance_id: instanceId, gcs_path: null, updated_by: null, updated_at: null};
+  }
+
+  /**
+   * @method setBackupConfig
+   * @description Set the backup configuration for an instance
+   *
+   * @param {String} instanceId instance id
+   * @param {Object} opts
+   * @param {String|null} opts.gcsPath custom gs:// path or null for the default bucket
+   * @param {String} opts.updatedBy username making the change
+   *
+   * @returns {Promise<Object>}
+   */
+  async setBackupConfig(instanceId, opts={}) {
+    let resp = await client.query(`
+      INSERT INTO ${config.adminDb.tables.INSTANCE_BACKUP_CONFIG} (instance_id, gcs_path, updated_by, updated_at)
+      VALUES ($1, $2, $3, now())
+      ON CONFLICT (instance_id) DO UPDATE
+        SET gcs_path = EXCLUDED.gcs_path, updated_by = EXCLUDED.updated_by, updated_at = now()
+      RETURNING *
+    `, [instanceId, opts.gcsPath || null, opts.updatedBy || null]);
+    return resp.rows[0];
+  }
+
+  /**
+   * @method getBackupReport
+   * @description Get a report of all instances with their backup configuration,
+   * last backup attempt and last successful backup.
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getBackupReport() {
+    let resp = await client.query(`
+      WITH last_attempt AS (
+        SELECT DISTINCT ON (instance_id) *
+        FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+        WHERE type = 'BACKUP'
+        ORDER BY instance_id, started_at DESC
+      ),
+      last_success AS (
+        SELECT DISTINCT ON (instance_id) *
+        FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+        WHERE type = 'BACKUP' AND status = 'COMPLETED'
+        ORDER BY instance_id, started_at DESC
+      )
+      SELECT
+        i.instance_id,
+        i.name AS instance_name,
+        i.state,
+        o.name AS organization_name,
+        bc.gcs_path AS custom_gcs_path,
+        la.status AS last_status,
+        la.trigger AS last_trigger,
+        la.started_at AS last_started_at,
+        la.message AS last_message,
+        ls.completed_at AS last_success_at,
+        ls.location AS last_success_location,
+        ls.db_size_bytes AS last_db_size_bytes,
+        ls.dump_size_bytes AS last_dump_size_bytes
+      FROM ${config.adminDb.tables.INSTANCE} i
+      LEFT JOIN ${config.adminDb.tables.ORGANIZATION} o ON o.organization_id = i.organization_id
+      LEFT JOIN ${config.adminDb.tables.INSTANCE_BACKUP_CONFIG} bc ON bc.instance_id = i.instance_id
+      LEFT JOIN last_attempt la ON la.instance_id = i.instance_id
+      LEFT JOIN last_success ls ON ls.instance_id = i.instance_id
+      ORDER BY o.name, i.name
+    `);
+    return resp.rows;
+  }
+
 }
 
 const instance = new PgFarmAdminClient();

@@ -40,6 +40,29 @@ class AdminModel extends BaseModel {
   }
 
   /**
+   * @method backupReport
+   * @description Get a report of all instances with backup location, last backup
+   * attempt and last successful backup
+   *
+   * @returns {Promise<Object>}
+   */
+  backupReport() {
+    this.store.data.actions.purge();
+    return this.service.backupReport();
+  }
+
+  /**
+   * @method runBackups
+   * @description Start the monthly backup of all instances now
+   *
+   * @returns {Promise<Object>}
+   */
+  runBackups() {
+    this.store.data.actions.purge();
+    return this.service.runBackups();
+  }
+
+  /**
    * @description Fetches the UCD IAM profile for the user and stores it in the admin database
    * @param {String} user - kerberos username
    * @returns

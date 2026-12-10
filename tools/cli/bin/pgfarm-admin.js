@@ -64,6 +64,22 @@ program.command('connection-log')
   });
 
 
+program.command('backup-report')
+  .description('Show backup status for all instances')
+  .action(async (opts) => {
+    let resp = await adminModel.backupReport();
+    print.display(resp, opts.output, print.backupReport);
+    process.exit(resp.error ? 1 : 0);
+  });
+
+program.command('backup-all')
+  .description('Run the monthly backup of all instances now')
+  .action(async (opts) => {
+    let resp = await adminModel.runBackups();
+    print.display(resp, opts.output);
+    process.exit(resp.error ? 1 : 0);
+  });
+
 program.command('sleep')
   .description('run the cron to sleep instances now')
   .action(async (opts) => {

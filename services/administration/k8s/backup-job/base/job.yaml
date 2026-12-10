@@ -1,0 +1,65 @@
+# Throw away job used to backup or restore a pg farm instance.  The admin service
+# fills in the job name, images, commands, env and the size of the ephemeral work
+# disk.  The ephemeral disk (/work) is deleted by k8s when the job pod is deleted.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pgfarm-backup-job
+  labels:
+    pgfarm-type: backup-job
+spec:
+  backoffLimit: 0
+  # backstop cleanup, the admin service deletes the job when it completes
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        pgfarm-type: backup-job
+    spec:
+      restartPolicy: Never
+      initContainers:
+      - name: step1
+        image: pg
+        imagePullPolicy: IfNotPresent
+        command: ["bash", "-c"]
+        args: [""]
+        env: []
+        resources:
+          limits:
+            memory: "2Gi"
+            cpu: "1"
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+        volumeMounts:
+        - name: work
+          mountPath: /work
+      containers:
+      - name: step2
+        image: pg
+        imagePullPolicy: IfNotPresent
+        command: ["bash", "-c"]
+        args: [""]
+        env: []
+        resources:
+          limits:
+            memory: "2Gi"
+            cpu: "1"
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+        volumeMounts:
+        - name: work
+          mountPath: /work
+      volumes:
+      - name: work
+        ephemeral:
+          volumeClaimTemplate:
+            metadata:
+              labels:
+                pgfarm-type: backup-job
+            spec:
+              accessModes: [ "ReadWriteOnce" ]
+              resources:
+                requests:
+                  storage: 10Gi

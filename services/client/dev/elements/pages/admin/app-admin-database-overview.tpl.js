@@ -109,6 +109,13 @@ export function render() {
           <div ?hidden=${!db?.url}>${db?.url}</div>
           <div ?hidden=${db?.url}>No website provided</div>
         </section>
+        <section>
+          <h3>Last Backup</h3>
+          <div>
+            ${db?.instance?.lastBackupAt ? new Date(db.instance.lastBackupAt).toLocaleString() : 'No backups yet'}
+            - <a href='${window.location.pathname}/backups'>manage backups</a>
+          </div>
+        </section>
         <app-prefixed-icon-button icon='fa.solid.eye' href='/db/${this.orgName}/${this.dbName}'>View public database page</app-prefixed-icon-button>
       </div>
     </div>

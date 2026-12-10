@@ -84,19 +84,103 @@ class InstanceModel extends BaseModel {
     return this.service.updatePriority(org, instance, priority, apply);
   }
 
-  backup(org, instance) {
+  /**
+   * @method getBackupStatus
+   * @description Get the backup status for an instance.  Always fetches fresh data.
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   *
+   * @returns {Promise<Object>}
+   */
+  getBackupStatus(org, instance) {
     instance = this.formatName(instance);
-    return this.service.backup(org, instance);
+    this.store.data.backupStatus.purge();
+    return this.service.getBackupStatus(org, instance);
   }
 
+  /**
+   * @method setBackupLocation
+   * @description Set a custom gs:// backup location for an instance.  The server validates
+   * the bucket region and backup service account access before saving.
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   * @param {String} gcsPath gs:// path
+   *
+   * @returns {Promise<Object>}
+   */
+  async setBackupLocation(org, instance, gcsPath) {
+    instance = this.formatName(instance);
+    this.store.data.backupConfig.purge();
+    let r = await this.service.setBackupConfig(org, instance, gcsPath);
+    this.store.data.backupStatus.purge();
+    return r;
+  }
+
+  /**
+   * @method clearBackupLocation
+   * @description Revert an instance to the PG Farm backup location
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   *
+   * @returns {Promise<Object>}
+   */
+  async clearBackupLocation(org, instance) {
+    instance = this.formatName(instance);
+    this.store.data.backupConfig.purge();
+    let r = await this.service.setBackupConfig(org, instance, null);
+    this.store.data.backupStatus.purge();
+    return r;
+  }
+
+  /**
+   * @method backup
+   * @description Start a backup of an instance
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   *
+   * @returns {Promise<Object>}
+   */
+  async backup(org, instance) {
+    instance = this.formatName(instance);
+    this.store.data.backup.purge();
+    let r = await this.service.backup(org, instance);
+    this.store.data.backupStatus.purge();
+    return r;
+  }
+
+  /**
+   * @method archive
+   * @description Archive an instance (backup then stop).  PG Farm admin only.
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   *
+   * @returns {Promise<Object>}
+   */
   archive(org, instance) {
     instance = this.formatName(instance);
+    this.store.data.archive.purge();
     return this.service.archive(org, instance);
   }
 
-  restore(org, instance) {
+  /**
+   * @method restore
+   * @description Restore an instance from a backup.  PG Farm admin only.
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   * @param {Object} opts see InstanceService.restore()
+   *
+   * @returns {Promise<Object>}
+   */
+  restore(org, instance, opts={}) {
     instance = this.formatName(instance);
-    return this.service.restore(org, instance);
+    this.store.data.restore.purge();
+    return this.service.restore(org, instance, opts);
   }
 
   resize(org, instance, size) {
