@@ -273,6 +273,11 @@ Users never set or manage PostgreSQL-level passwords directly.
 | CI/CD | Google Cloud Build, GitHub Actions |
 | Backups | Google Cloud Storage |
 
+## Testing
+
+See [docs/testing.md](./docs/testing.md) for running the unit, integration, api,
+gateway and e2e suites, including which require the dev cluster.
+
 ## Deployment
 
 PG Farm runs on Kubernetes and requires a PostgreSQL database for its admin

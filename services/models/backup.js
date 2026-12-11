@@ -666,6 +666,10 @@ class BackupModel {
       await utils.waitUntil(ctx.instance.hostname, ctx.instance.port);
       ctx.instance = await client.getInstance(ctx);
 
+      // pg_restore --clean --create drops each database, which fails while PostgREST
+      // holds connections.  admin.startInstance() restarts PostgREST after the restore.
+      await this._stopPgRest(ctx);
+
       let result = await this.runJob(ctx, {
         type : 'RESTORE',
         backupId,
@@ -707,6 +711,23 @@ class BackupModel {
         message : (e.message || String(e)).slice(0, 4000)
       });
       throw e;
+    }
+  }
+
+  /**
+   * @method _stopPgRest
+   * @description stop PostgREST for every database in the instance
+   *
+   * @param {Object} ctx context with instance and organization
+   *
+   * @returns {Promise<void>}
+   */
+  async _stopPgRest(ctx) {
+    let dbs = await client.getInstanceDatabases(ctx);
+    for( let db of dbs ) {
+      let dbCtx = ctx.clone();
+      await dbCtx.update({database: db.name});
+      await this.models.pgRest.stop(dbCtx);
     }
   }
 
@@ -758,12 +779,7 @@ class BackupModel {
       ctx.instance = await client.getInstance(ctx);
 
       // stop pgRest so no writes happen during the archive
-      let dbs = await client.getInstanceDatabases(ctx);
-      for( let db of dbs ) {
-        let dbCtx = ctx.clone();
-        await dbCtx.update({database: db.name});
-        await this.models.pgRest.stop(dbCtx);
-      }
+      await this._stopPgRest(ctx);
 
       let final;
       try {
@@ -1252,6 +1268,11 @@ fi
 while IFS= read -r db; do
   if [ -z "$db" ]; then continue; fi
   echo "restoring database $db"
+  # --clean --create drops the database, which fails if any other session is connected
+  # (psql only interpolates :'db' when the sql is read from stdin, not with -c)
+  psql -d postgres -qAt -v db="$db" > /dev/null <<'EOSQL'
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'db' AND pid <> pg_backend_pid();
+EOSQL
   pg_restore --clean --create --if-exists -d postgres "/work/$db.backup" || echo "${RESTORE_WARNING_MARKER} $db"
 done < /work/databases.txt
 echo "restore complete"`;

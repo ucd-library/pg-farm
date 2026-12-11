@@ -9,8 +9,8 @@
 
 process.env.PGFARM_HOST = process.env.PGFARM_HOST || 'https://dev.pgfarm.library.ucdavis.edu';
 
-// Namespace where pgfarm deploys instances on the dev cluster
-process.env.E2E_K8S_NAMESPACE = process.env.E2E_K8S_NAMESPACE || 'pg-farm';
+// Namespace where pgfarm deploys instances on the dev cluster (see pg-farm-deployment .cork-kube-config)
+process.env.E2E_K8S_NAMESPACE = process.env.E2E_K8S_NAMESPACE || 'default';
 
 process.env.K8S_DISABLED = 'false';
 process.env.K8S_PLATFORM = 'gke';
