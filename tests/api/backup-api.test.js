@@ -168,7 +168,7 @@ describe('backup API', function () {
       const run = completeRun();
 
       let res = await request(asUser(instanceAdmin)).post(`${BASE}/backup`);
-      assert.equal(res.status, 202);
+      assert.equal(res.status, 202, JSON.stringify(res.body));
       assert.equal(res.body.trigger, 'USER');
       assert.equal(res.body.status, 'RUNNING');
       await waitForIdle();

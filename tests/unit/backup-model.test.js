@@ -393,7 +393,8 @@ describe('backup model', function () {
       assert.includeMembers(spec.initContainers[0].args, ['download', '--location', 'gs://bucket/my-org/inst-mydb/2026-11']);
       assert.equal(spec.containers[0].name, 'restore');
       assert.equal(spec.containers[0].image, 'postgres:17');
-      assert.include(spec.containers[0].args[0], 'pg_restore --clean --create --if-exists');
+      assert.include(spec.containers[0].args[0], 'DROP DATABASE IF EXISTS :"db" WITH (FORCE)');
+      assert.include(spec.containers[0].args[0], 'pg_restore --create -d postgres');
     });
   });
 

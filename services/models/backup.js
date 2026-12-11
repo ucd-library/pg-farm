@@ -1268,12 +1268,27 @@ fi
 while IFS= read -r db; do
   if [ -z "$db" ]; then continue; fi
   echo "restoring database $db"
-  # --clean --create drops the database, which fails if any other session is connected
-  # (psql only interpolates :'db' when the sql is read from stdin, not with -c)
-  psql -d postgres -qAt -v db="$db" > /dev/null <<'EOSQL'
+  # never drop a database for a dump that cannot be read
+  if ! pg_restore -l "/work/$db.backup" > /dev/null; then
+    echo "${RESTORE_WARNING_MARKER} $db"
+    continue
+  fi
+  # the database must be dropped with no other sessions connected.  Clients reconnect right
+  # after being terminated (ex: PostgREST pods still shutting down), so drop WITH (FORCE),
+  # which terminates and drops in one statement (postgres 13+).
+  # (psql only interpolates :"db" when the sql is read from stdin, not with -c)
+  if psql -d postgres -qAt -v ON_ERROR_STOP=1 -v db="$db" > /dev/null <<'EOSQL'
+DROP DATABASE IF EXISTS :"db" WITH (FORCE);
+EOSQL
+  then
+    pg_restore --create -d postgres "/work/$db.backup" || echo "${RESTORE_WARNING_MARKER} $db"
+  else
+    # postgres < 13: terminate sessions and let pg_restore drop the database
+    psql -d postgres -qAt -v db="$db" > /dev/null <<'EOSQL'
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'db' AND pid <> pg_backend_pid();
 EOSQL
-  pg_restore --clean --create --if-exists -d postgres "/work/$db.backup" || echo "${RESTORE_WARNING_MARKER} $db"
+    pg_restore --clean --create --if-exists -d postgres "/work/$db.backup" || echo "${RESTORE_WARNING_MARKER} $db"
+  fi
 done < /work/databases.txt
 echo "restore complete"`;
   }

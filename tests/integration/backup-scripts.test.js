@@ -48,8 +48,50 @@ function runInContainer(script, opts={}) {
   }
   let resp = spawnSync('docker', [
     'compose', '-f', COMPOSE_FILE, 'exec', '-T', ...envArgs, 'test-admin-db', 'bash', '-c', script
-  ], {encoding: 'utf8'});
+  ], {encoding: 'utf8', timeout: 50000});
   return {code: resp.status, output: (resp.stdout || '')+(resp.stderr || '')};
+}
+
+/**
+ * @function reconnectingClientScript
+ * @description wrap a script so background psql loops keep (re)connecting to the test
+ * database while it runs, like PostgREST does when its sessions are terminated.  The loop
+ * is stopped when the script exits.
+ *
+ * @param {String} script bash script to wrap
+ *
+ * @returns {String}
+ */
+function reconnectingClientScript(script) {
+  // like a PostgREST pool, each client holds its connection open and reconnects as soon as
+  // it is terminated (DROP DATABASE waits up to 5s for sessions to leave on their own)
+  return `for i in 1 2 3; do
+  ( while [ ! -f ${WORK}/stop-client ]; do
+    psql -qAt -d "${DB}" -c 'SELECT pg_sleep(30)' > /dev/null 2>&1 || sleep 0.02
+  done ) &
+done
+# pg_restore takes a moment to start (reading the dump) before it drops the database.  Make
+# that deterministic so the clients always reconnect first, as PostgREST did on gke.
+mkdir -p ${WORK}/bin
+cat > ${WORK}/bin/pg_restore <<SHIM
+#!/bin/bash
+sleep 0.5
+exec $(command -v pg_restore) "\\$@"
+SHIM
+chmod +x ${WORK}/bin/pg_restore
+export PATH=${WORK}/bin:$PATH
+stop_clients() {
+  touch ${WORK}/stop-client
+  # repeat, a client may have been connecting when the stop file was written
+  for n in 1 2 3 4 5; do
+    psql -qAt -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DB}' AND pid <> pg_backend_pid()" > /dev/null
+    sleep 0.2
+  done
+  wait
+}
+trap stop_clients EXIT
+sleep 1
+${script}`;
 }
 
 /**
@@ -106,21 +148,23 @@ describe('backup dump/restore scripts (real postgres)', function () {
   });
 
   it('dump script writes roles and a custom format dump per database', function () {
+    // only the test database: the postgres database holds the admin schema the other test
+    // files use, and the restore script would pg_restore --clean over it
     let resp = runInContainer(workScript(backup._dumpScript()), {
-      env: {DATABASES: `postgres\n${DB}`}
+      env: {DATABASES: DB}
     });
     assert.equal(resp.code, 0, resp.output);
     assert.include(resp.output, 'dump complete');
 
     let ls = runInContainer(`ls ${WORK}`);
     let files = ls.output.split('\n').filter(f => f);
-    assert.includeMembers(files, ['roles.sql', 'postgres.backup', `${DB}.backup`, 'pg_dump_version']);
+    assert.includeMembers(files, ['roles.sql', `${DB}.backup`, 'pg_dump_version']);
 
     let roles = runInContainer(`cat ${WORK}/roles.sql`);
     assert.include(roles.output, ROLE);
   });
 
-  it('restores data, tables and grants while another session is connected', async function () {
+  it('restores data, tables and grants while a client keeps reconnecting', async function () {
     // change everything after the "backup"
     await dbQuery(`INSERT INTO marker VALUES ('after')`);
     await dbQuery(`CREATE TABLE post_backup (id int)`);
@@ -130,17 +174,10 @@ describe('backup dump/restore scripts (real postgres)', function () {
     let resp = runInContainer(`printf '%s\\n' '${DB}' > ${WORK}/databases.txt`);
     assert.equal(resp.code, 0, resp.output);
 
-    // simulate PostgREST / a user session holding a connection to the database
-    let holder = new PG.Client({...BASE_CON, database: DB});
-    await holder.connect();
-    holder.on('error', () => {}); // terminated by the restore
-    await holder.query('SELECT 1');
-
-    try {
-      resp = runInContainer(workScript(backup._restoreScript()));
-    } finally {
-      try { await holder.end(); } catch(e) {}
-    }
+    // simulate a PostgREST pod that is still shutting down: it holds a connection to the
+    // database and reconnects right after being terminated.  runInContainer blocks node, so
+    // the reconnect loop runs in the container next to the restore script.
+    resp = runInContainer(workScript(reconnectingClientScript(backup._restoreScript())));
 
     assert.equal(resp.code, 0, resp.output);
     assert.include(resp.output, 'restore complete');

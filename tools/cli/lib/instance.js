@@ -351,6 +351,12 @@ class Instances {
     }
 
     let record = await this._waitForBackupRecord(organization, instance, resp.payload.backupId, opts);
+
+    // the archive record completes before the instance is stopped
+    if( record.status === 'COMPLETED' ) {
+      await this._waitForInstanceState(organization, instance, ['ARCHIVE'], opts);
+    }
+
     print.display(record, opts.output, print.backupRecord);
     process.exit(record.status === 'FAILED' ? 1 : 0);
   }
@@ -431,6 +437,35 @@ class Instances {
         process.stdout.write(`\rWaiting... ${mins} min`);
       }
     }
+  }
+
+  /**
+   * @method _waitForInstanceState
+   * @description poll the instance until it is in one of the given states
+   *
+   * @param {String} organization organization name
+   * @param {String} instance instance name
+   * @param {Array<String>} states states to wait for
+   * @param {Object} opts
+   * @param {Number} opts.timeout max time to wait in ms.  Default 5 minutes
+   *
+   * @returns {Promise<String>} final state, or the last seen state on timeout
+   */
+  async _waitForInstanceState(organization, instance, states, opts={}) {
+    let timeout = opts.timeout || 5 * 60 * 1000;
+    let start = Date.now();
+    let state;
+    while( Date.now() - start < timeout ) {
+      // get() is cached in the store, clear it so each poll hits the api
+      instanceModel.store.data.get.purge();
+      let resp = await instanceModel.get(organization, instance);
+      if( !resp.error ) {
+        state = resp.payload.state;
+        if( states.includes(state) ) return state;
+      }
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+    return state;
   }
 
   async resize(instance, size) {
