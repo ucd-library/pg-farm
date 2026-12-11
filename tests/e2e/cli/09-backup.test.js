@@ -120,6 +120,29 @@ describe('backups', function () {
     assert.include(stderr, 'Invalid backup location');
   });
 
+  it('test access fails when no custom location is saved', async function () {
+    await pgfarm(['instance', 'backup-location', INST_PATH, '--clear'], { timeout: 30000 });
+    const { exitCode, stdout, stderr } = await pgfarm(['instance', 'backup-location', INST_PATH, '--test'], {
+      timeout: 30000, allowFailure: true
+    });
+    assert.notEqual(exitCode, 0);
+    assert.include(stdout+stderr, 'No custom backup location');
+  });
+
+  it('test access reports a bucket the backup service account can not read', async function () {
+    this.timeout(60000);
+    const bucket = `gs://pgfarm-e2e-missing-${Date.now()}/pgfarm`;
+    const { exitCode, stdout, stderr } = await pgfarm(['instance', 'backup-location', INST_PATH, bucket, '--test'], {
+      timeout: 60000, allowFailure: true
+    });
+    assert.notEqual(exitCode, 0);
+    assert.include(stdout+stderr, 'Unable to read bucket');
+
+    // nothing is saved by a test
+    const status = await pgfarmJson(['instance', 'backup-status', INST_PATH], { timeout: 30000 });
+    assert.isFalse(status.config.isCustom);
+  });
+
   it('clears the backup location', async function () {
     const cfg = await pgfarmJson(['instance', 'backup-location', INST_PATH, '--clear'], { timeout: 30000 });
     assert.isFalse(cfg.isCustom);

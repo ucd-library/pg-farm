@@ -1,6 +1,6 @@
 # Database Backups
 
-This page explains how PG Farm backs up your databases, how to request an on-demand backup, how to store backups in your own Google Cloud Storage bucket, and how restores work.
+This page explains how PG Farm backs up your databases, how to request an on-demand backup, how to store backups in your own Google Cloud Storage bucket, which backup strategy fits your project, and how to restore data.
 
 - [Overview](#overview)
 - [What Is Backed Up](#what-is-backed-up)
@@ -10,6 +10,7 @@ This page explains how PG Farm backs up your databases, how to request an on-dem
 - [Retention](#retention)
 - [On-Demand Backups](#on-demand-backups)
 - [Custom Backup Location](#custom-backup-location)
+- [Backup Strategies](#backup-strategies)
 - [Restoring a Backup](#restoring-a-backup)
 - [Viewing Backup Status](#viewing-backup-status)
 - [Costs](#costs)
@@ -23,7 +24,7 @@ PG Farm takes a **monthly backup** of every database instance up to **50GB**. Ba
 
 Backup settings are managed per **instance**. If your instance hosts more than one database, all of them share the same backup schedule and location.
 
-PG Farm backups are a safety net, not a replacement for your own data management plan. For data that changes often or can't be recreated, consider [using your own bucket](#custom-backup-location) and running [on-demand backups](#on-demand-backups) before major changes.
+PG Farm backups are a safety net, not a replacement for your own data management plan. For data that changes often or can't be recreated, consider [using your own bucket](#custom-backup-location) and running [on-demand backups](#on-demand-backups) before major changes. [Backup Strategies](#backup-strategies) compares the options, including backups you run yourself.
 
 ---
 
@@ -175,6 +176,18 @@ pgfarm instance backup-location my-org/my-instance gs://my-lab-backups/pgfarm
 
 When you save, PG Farm checks the bucket's region, then writes, reads and deletes a small test file (`.pgfarm-access-check`) as the backup service account. If any step fails, the location is not saved and the error explains what's missing.
 
+To run the same check **without saving**, click **Test Access** on the Backups page, or use `--test`:
+
+```bash
+# test a bucket before saving it
+pgfarm instance backup-location my-org/my-instance gs://my-lab-backups/pgfarm --test
+
+# test the saved location, for example after changing the bucket's permissions
+pgfarm instance backup-location my-org/my-instance --test
+```
+
+Once a custom location is saved, the Backups page also has a **Test access** link next to it.
+
 5. **Optional: run an on-demand backup** to confirm everything works:
 
 ```bash
@@ -191,9 +204,155 @@ Backups already in your bucket are not moved or deleted when you change the loca
 
 ---
 
+## Backup Strategies
+
+PG Farm's monthly backup is enough for many projects. If your data changes often, can't be recreated, or is larger than 50GB, plan for more. Most projects should combine at least two of these:
+
+| Strategy | How often | What it covers | Size limit | Who can restore | Cost to you |
+|---|---|---|---|---|---|
+| PG Farm monthly backups ([schedule](#backup-schedule-and-eligibility)) | Monthly, automatic | Every database and user role on the instance | 50GB | PG Farm administrators | None |
+| [Your own backup bucket](#custom-backup-location) | Monthly, plus on-demand | Every database and user role on the instance | None | PG Farm administrators, or you from the backup files | GCS storage |
+| [On-demand backups](#on-demand-backups) | When you click **Back Up Now**, up to once a day | Same as the monthly backup | Same as your backup location | Same as your backup location | None, or GCS storage with your own bucket |
+| [Scheduled backups you run yourself](#scheduled-backups-you-run-yourself) | Whatever you schedule (daily, hourly) | The databases and tables your account can read | None | You | Your own storage |
+| [Table exports](#exporting-tables) | When you run them | The tables or queries you choose, as CSV | None | You | Your own storage |
+| [Reproducible data](#keeping-your-data-reproducible) | Every change, in git | Your schema and load scripts, and the source files | None | You, by re-running the scripts | None |
+
+Some common combinations:
+
+- **Small, rarely changing databases:** PG Farm monthly backups, plus an on-demand backup before big changes such as a schema migration, a bulk update or delete, or a large data load.
+- **Data you can't recreate, or data that changes daily:** your own scheduled `pg_dump`, plus the PG Farm monthly backups as a second copy.
+- **Instances over 50GB, or backups kept longer than 3 months:** your own backup bucket.
+- **Data loaded from files or other systems:** keep the load scripts and source files in git, so you can rebuild the database from scratch.
+
+A monthly backup can be up to a month old when you need it, and an on-demand backup replaces that month's backup. If a change might not be noticed for a while, also keep your own `pg_dump` copy until you're sure.
+
+General recommendations:
+
+- **Know your recovery point.** With only the monthly backup, you can lose up to a month of changes.
+- **Keep at least two copies** in different places, for example the PG Farm monthly backup plus your own daily `pg_dump`.
+- **Test a restore** now and then. Restore a backup to your own computer and check that the data you care about is there.
+
+### Scheduled Backups You Run Yourself
+
+You can run `pg_dump` against your PG Farm database at any time, from your own computer or a server. You choose how often it runs and how long the copies are kept, and you can restore them yourself.
+
+#### What you need
+
+- The PostgreSQL client tools (`pg_dump`, `pg_restore`, `psql`). Use a version that is the **same as or newer than** the PG Farm server. To check the server version:
+
+```bash
+psql -c "SELECT version();"
+```
+
+- An account that can read every table you want to back up. `pg_dump` only includes what your account can read. Running it as a database administrator backs up everything.
+- A token to use as the password. For a one-off backup, log in with `pgfarm auth login` and use `pgfarm auth token`. For scheduled backups, use a [service account](/docs/authenticate-service-account), which gets new tokens without an interactive login.
+
+#### A one-off backup
+
+```bash
+export PGHOST=pgfarm.library.ucdavis.edu
+export PGPORT=5432
+export PGSSLMODE=require
+export PGUSER=your-username
+export PGPASSWORD="$(pgfarm auth token)"
+
+pg_dump -d "my-org/my-database" -Fc -f my-database-$(date +%F).backup
+```
+
+`-Fc` writes PostgreSQL's compressed custom format, the same format PG Farm uses. It lets you restore the whole database, or only some tables, with `pg_restore`.
+
+#### A daily backup with cron
+
+This script uses a service account to get a token, dumps the database, optionally copies the file to your own bucket, and deletes local copies older than 14 days. Save it as `pgfarm-backup.sh`:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+DATABASE="my-org/my-database"
+SA_USERNAME="my-backup-service-account"
+SA_SECRET_FILE="$HOME/.pgfarm-backup-secret"   # chmod 600
+BACKUP_DIR="$HOME/pgfarm-backups"
+BUCKET_PATH=""                                  # optional, ex: gs://my-lab-backups/manual
+KEEP_DAYS=14
+
+mkdir -p "$BACKUP_DIR"
+
+# get a token for the service account
+export PGPASSWORD=$(curl -sf -X POST https://pgfarm.library.ucdavis.edu/auth/service-account/login \
+  -H "Content-Type: application/json" \
+  -d "{\"username\": \"$SA_USERNAME\", \"secret\": \"$(cat "$SA_SECRET_FILE")\"}" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+
+export PGHOST=pgfarm.library.ucdavis.edu PGPORT=5432 PGSSLMODE=require PGUSER="$SA_USERNAME"
+
+FILE="$BACKUP_DIR/$(echo "$DATABASE" | tr '/' '_')-$(date +%F).backup"
+pg_dump -d "$DATABASE" -Fc -f "$FILE"
+
+# make sure the file can be read before keeping it
+pg_restore -l "$FILE" > /dev/null
+
+if [ -n "$BUCKET_PATH" ]; then
+  gcloud storage cp "$FILE" "$BUCKET_PATH/"
+fi
+
+find "$BACKUP_DIR" -name '*.backup' -mtime +$KEEP_DAYS -delete
+```
+
+Then schedule it, for example every night at 2am:
+
+```bash
+chmod +x pgfarm-backup.sh
+crontab -e
+# add:
+0 2 * * * /path/to/pgfarm-backup.sh >> $HOME/pgfarm-backup.log 2>&1
+```
+
+The service account must be a user on the database with read access to every table. Ask a database administrator to add it on the database's **Users** page.
+
+**Notes:**
+
+- If the database is asleep, the first connection wakes it, which can take up to a minute. If your script times out, retry the connection.
+- Keep backups somewhere other than the machine they protect. A copy in a bucket or on another server protects you if the machine is lost.
+- Check the log now and then. A backup you never look at may have stopped working months ago.
+
+### Exporting Tables
+
+To keep a copy of specific tables, or share data with people who don't use PostgreSQL, export them to CSV with `psql`'s `\copy`. The file is written on your computer.
+
+```bash
+# a whole table
+psql -d "my-org/my-database" -c "\copy my_schema.my_table TO 'my_table.csv' WITH CSV HEADER"
+
+# the result of a query
+psql -d "my-org/my-database" -c "\copy (SELECT * FROM my_table WHERE year = 2026) TO 'my_table_2026.csv' WITH CSV HEADER"
+```
+
+CSV exports don't include indexes, constraints, permissions or column types. Use them alongside a `pg_dump` backup, not instead of one. To load a CSV back into an existing table:
+
+```bash
+psql -d "my-org/my-database" -c "\copy my_schema.my_table FROM 'my_table.csv' WITH CSV HEADER"
+```
+
+### Keeping Your Data Reproducible
+
+The most dependable backup is being able to rebuild your database from scratch:
+
+- Keep your **schema** (the `CREATE TABLE` statements, views and functions) and your **load scripts** in git.
+- Keep the **source files** you load from (CSV, spreadsheets, exports from other systems) somewhere safe and versioned, such as a bucket or a shared drive.
+- Make the load scripts able to run on an empty database, so a rebuild is a single command.
+
+This also covers mistakes that backups don't, such as a bad load that went unnoticed for months.
+
+---
+
 ## Restoring a Backup
 
+### Asking PG Farm to restore a backup
+
 Restores are run by the PG Farm administrators. To request one, [contact PG Farm](/contact) with the organization, the instance, and the month (`YYYY-MM`) you want to restore. If you don't specify a month, the most recent successful backup is used.
+
+If you only need part of the data back, such as one table, a full restore isn't the right tool. [Restore that part yourself](#restoring-a-single-table).
 
 A restore reverses the backup process:
 
@@ -205,12 +364,60 @@ A restore reverses the backup process:
 
 **A restore replaces all data on the instance.** Any changes made after the backup are lost.
 
-Since the backup files are standard `pg_dump` custom-format files, you can also restore them yourself to any PostgreSQL server of the same or a newer version, using `pg_restore`:
+### Restoring a whole database from your own backup
+
+To replace a PG Farm database with one of your own `pg_dump` files, restore it into the database with `--clean`. This drops and recreates every object in the backup:
 
 ```bash
-gcloud storage cp gs://my-lab-backups/pgfarm/my-org/my-instance/2026-12/my-database.backup .
-pg_restore --no-owner -d my_local_database my-database.backup
+pg_restore -d "my-org/my-database" --clean --if-exists --no-owner --no-privileges my-database-2026-12-01.backup
 ```
+
+- `--no-owner` and `--no-privileges` skip ownership and grants, which often refer to users that don't exist on the target. Re-grant access afterwards, or manage users on the database's **Users** page.
+- Your account must own the objects being replaced, or be a database administrator.
+- `pg_restore` prints any errors and carries on. Read the output: a few errors about objects that already exist are normal, but errors about missing tables or data are not.
+- Use a `pg_restore` with the same version as the PG Farm server. A newer `pg_restore` can print errors about settings the server doesn't have (for example `unrecognized configuration parameter "transaction_timeout"`). These are usually harmless, but they make real errors harder to spot.
+
+### Restoring a single table
+
+List what is in a backup, then restore only the table you need:
+
+```bash
+# list the contents
+pg_restore -l my-database.backup | grep 'TABLE'
+
+# restore one table (definition and data) into a database where it doesn't exist
+pg_restore -d "my-org/my-database" --no-owner --no-privileges -n my_schema -t my_table my-database.backup
+
+# or restore only the data, into an existing, empty table
+pg_restore -d "my-org/my-database" --data-only -n my_schema -t my_table my-database.backup
+```
+
+To compare old and new data before changing anything, restore the table into a different database, or rename the current table first:
+
+```sql
+ALTER TABLE my_schema.my_table RENAME TO my_table_current;
+```
+
+### Restoring to your own computer
+
+You can restore any backup to a local PostgreSQL server to look at old data without touching PG Farm:
+
+```bash
+createdb my_database_copy
+pg_restore -d my_database_copy --no-owner --no-privileges my-database.backup
+```
+
+### Using PG Farm backup files from your own bucket
+
+If PG Farm backs up to your own bucket, the files are standard `pg_dump` files, one per database, and you can restore them the same way:
+
+```bash
+gcloud storage ls gs://my-lab-backups/pgfarm/my-org/my-instance/
+gcloud storage cp gs://my-lab-backups/pgfarm/my-org/my-instance/2026-12/my-database.backup .
+pg_restore -l my-database.backup
+```
+
+The folder also has `roles.sql`, the instance's user roles. You only need it to rebuild a whole instance on another server. See [Backup Storage Layout](#backup-storage-layout).
 
 ---
 
@@ -219,9 +426,11 @@ pg_restore --no-owner -d my_local_database my-database.backup
 The **Backups** page in your database settings shows:
 
 - The time of the **last successful backup**, wherever it was stored.
-- The current backup location.
+- The current backup location: *PG Farm backup storage*, or the path in your own bucket.
 - The status of the most recent attempt, including why it failed or was skipped.
 - Recent backup and restore activity.
+
+While a backup or restore is running, the page shows how long it has been running and **updates on its own** when it finishes. You don't need to refresh the page.
 
 The database **Overview** page also shows the last backup time.
 
@@ -249,6 +458,10 @@ pgfarm instance backup my-org/my-instance --wait
 pgfarm instance backup-location my-org/my-instance
 pgfarm instance backup-location my-org/my-instance gs://my-lab-backups/pgfarm
 pgfarm instance backup-location my-org/my-instance --clear
+
+# test access to a bucket, or to the saved location, without saving
+pgfarm instance backup-location my-org/my-instance gs://my-lab-backups/pgfarm --test
+pgfarm instance backup-location my-org/my-instance --test
 ```
 
 PG Farm administrators also have:

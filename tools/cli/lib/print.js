@@ -391,13 +391,26 @@ class Print {
    * @param {Object} cfg
    */
   backupConfig(cfg={}) {
-    console.log(`Backup location: ${cfg.root}${cfg.isCustom ? colors.cyan(' (custom)') : ' (PG Farm)'}`);
+    console.log(`Backup location: ${cfg.isCustom ? cfg.root+colors.cyan(' (custom)') : (cfg.root ? cfg.root+' (PG Farm)' : 'PG Farm backup storage')}`);
     if( cfg.isCustom && cfg.updatedBy ) {
       console.log(colors.gray(`  Set by ${cfg.updatedBy} on ${this.formatDate(cfg.updatedAt)}`));
     }
     if( cfg.serviceAccount ) {
       console.log(colors.gray(`  Backup service account: ${cfg.serviceAccount}`));
       console.log(colors.gray(`  Custom buckets must be in ${cfg.region}`));
+    }
+  }
+
+  /**
+   * @method backupLocationTest
+   * @description Print the result of a backup location access test
+   *
+   * @param {Object} r {gcsPath, bucket, location, checks}
+   */
+  backupLocationTest(r={}) {
+    console.log(colors.green(`Backup location ${r.gcsPath} is ready to use`));
+    for( let check of (r.checks || []) ) {
+      console.log(`  ${colors.green('ok')} ${check}`);
     }
   }
 
@@ -410,7 +423,7 @@ class Print {
   backupRecord(r={}) {
     console.log();
     console.log(`${r.type} ${this.backupStatusColor(r.status)} (${r.trigger}${r.requestedBy ? ', '+r.requestedBy : ''})`);
-    console.log(`  Location: ${r.location}`);
+    console.log(`  Location: ${r.location || 'PG Farm backup storage'}`);
     console.log(`  Started: ${this.formatDate(r.startedAt)}, completed: ${this.formatDate(r.completedAt)}`);
     if( r.dbSizeBytes !== null && r.dbSizeBytes !== undefined ) {
       console.log(`  Database size: ${this.formatBytes(r.dbSizeBytes)}${r.dumpSizeBytes ? ', backup size: '+this.formatBytes(r.dumpSizeBytes) : ''}`);
@@ -428,7 +441,7 @@ class Print {
    */
   backupStatus(status={}) {
     this.backupConfig(status.config);
-    console.log(`Last successful backup: ${status.lastBackup ? this.formatDate(status.lastBackup.completedAt)+' ('+status.lastBackup.location+')' : 'never'}`);
+    console.log(`Last successful backup: ${status.lastBackup ? this.formatDate(status.lastBackup.completedAt)+' ('+(status.lastBackup.location || 'PG Farm backup storage')+')' : 'never'}`);
     if( status.userBackup?.rateLimited && !status.userBackup.allowed ) {
       console.log(colors.yellow(`Next on demand backup allowed after ${this.formatDate(status.userBackup.nextAllowedAt)}`));
     }

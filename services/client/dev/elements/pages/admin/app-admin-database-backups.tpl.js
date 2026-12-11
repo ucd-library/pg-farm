@@ -65,6 +65,33 @@ export function styles() {
     app-admin-database-backups table {
       width: 100%;
     }
+    app-admin-database-backups .test-result {
+      margin-bottom: 1rem;
+      padding: .75rem 1rem;
+      border-left: 4px solid var(--farmers-market, #266041);
+      background-color: var(--farmers-market-10, #F3F8F5);
+    }
+    app-admin-database-backups .test-result.failed {
+      border-left-color: var(--double-decker, #c10230);
+      background-color: var(--double-decker-10, #FCF2F4);
+    }
+    app-admin-database-backups .test-result ul {
+      margin: .5rem 0 0 0;
+    }
+    app-admin-database-backups .form-buttons {
+      display: flex;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    app-admin-database-backups .link-button {
+      background: none;
+      border: none;
+      padding: 0;
+      color: var(--ucd-blue-80, #13639E);
+      text-decoration: underline;
+      cursor: pointer;
+      font: inherit;
+    }
     app-admin-database-backups .history-message {
       font-size: .875rem;
       color: var(--black-60, #666);
@@ -89,12 +116,14 @@ export function render() {
         <p>
           Backups include every database and user role on instance <strong>${this.instanceName}</strong>.
           These settings apply to <strong>all databases</strong> on the instance.
-          For more information, see the <a href="/docs/database-backups">backup documentation</a>.
+          For more information, see the <a href="/docs/database-backups">backup documentation</a>
+          and <a href="/docs/database-backups#backup-strategies">choosing a backup strategy</a>.
         </p>
 
         ${renderStatus.call(this, status, config)}
         ${renderLocationForm.call(this, config)}
         ${renderHistory.call(this, status)}
+        ${renderRestore.call(this)}
       </div>
     </div>
 `;}
@@ -120,7 +149,14 @@ function renderStatus(status, config) {
           <div>${last ? this.formatDate(last.completedAt) : 'Never'}</div>
 
           <div class='label'>Backup location</div>
-          <div class='break'>${config.root || ''} ${config.isCustom ? html`<em>(custom)</em>` : html`<em>(PG Farm)</em>`}</div>
+          <div class='break'>
+            ${config.isCustom ? html`
+              ${config.root} <em>(custom)</em>
+              <button class='link-button' ?disabled=${this.testing} @click=${() => this._onTestAccessClick({saved: true})}>
+                ${this.testing ? 'Testing access...' : 'Test access'}
+              </button>
+            ` : html`PG Farm backup storage`}
+          </div>
 
           ${last?.dbSizeBytes ? html`
             <div class='label'>Size</div>
@@ -142,8 +178,13 @@ function renderStatus(status, config) {
         </div>
 
         ${this.isRunning ? html`
-          <p class='status-RUNNING'>A ${status.running[0].type.toLowerCase()} is currently running.  Started ${this.formatDate(status.running[0].startedAt)}.</p>
+          <p class='status-RUNNING'>
+            A ${status.running[0].type.toLowerCase()} is currently running, started ${this.formatDate(status.running[0].startedAt)}
+            (${this.formatElapsed(status.running[0].startedAt)} ago). This page will update when it finishes.
+          </p>
         ` : ''}
+
+        ${config.isCustom && this.testResult?.gcsPath === config.gcsPath ? renderTestResult.call(this) : ''}
 
         <button class='btn btn--primary' ?disabled=${backupDisabled} @click=${this._onBackupClick}>
           ${this.backingUp ? 'Starting Backup...' : 'Back Up Now'}
@@ -208,7 +249,7 @@ function renderLocationForm(config) {
               id=${this.idGen.get('gcs-path')}
               placeholder='gs://bucket-name/path'
               .value=${this.gcsPath}
-              @input=${e => this.gcsPath = e.target.value}>
+              @input=${e => { this.gcsPath = e.target.value; this.testResult = null; }}>
           </div>
 
           <div class='inline-docs'>
@@ -229,17 +270,25 @@ function renderLocationForm(config) {
               </li>
             </ol>
             <p class='caption'>
-              Access and region are verified when you save. See
+              Use <strong>Test Access</strong> to check the bucket without saving. Access and region are also verified when you save. See
               <a href="/docs/database-backups#custom-backup-location">custom backup location</a> for step by step instructions.
             </p>
           </div>
         </div>
 
         <div class='error-text' ?hidden=${!this.locationError}>${this.locationError}</div>
+        ${custom && this.testResult && this.testResult.gcsPath === this.gcsPath.trim() ? renderTestResult.call(this) : ''}
 
-        <button type='submit' class='btn btn--primary' ?disabled=${this.saving}>
-          ${this.saving ? (custom ? 'Verifying Bucket Access...' : 'Saving...') : 'Save Backup Location'}
-        </button>
+        <div class='form-buttons'>
+          <button type='submit' class='btn btn--primary' ?disabled=${this.saving || this.testing}>
+            ${this.saving ? (custom ? 'Verifying Bucket Access...' : 'Saving...') : 'Save Backup Location'}
+          </button>
+          ${custom ? html`
+            <button type='button' class='btn btn--invert' ?disabled=${this.saving || this.testing} @click=${() => this._onTestAccessClick()}>
+              ${this.testing ? 'Testing Access...' : 'Test Access'}
+            </button>
+          ` : ''}
+        </div>
       </form>
     </section>
   `;
@@ -284,6 +333,56 @@ function renderHistory(status) {
           </tbody>
         </table>
       </div>
+    </section>
+  `;
+}
+
+/**
+ * @description Render the result of a custom backup location access test
+ * @returns {TemplateResult}
+ */
+function renderTestResult() {
+  const r = this.testResult;
+  if ( !r ) return html``;
+  if ( !r.ok ) {
+    return html`
+      <div class='test-result failed'>
+        <strong>PG Farm can not use ${r.gcsPath}</strong>
+        <div>${r.message}</div>
+      </div>
+    `;
+  }
+  return html`
+    <div class='test-result'>
+      <strong>PG Farm can use ${r.gcsPath}</strong>
+      <ul>
+        ${(r.checks || []).map(check => html`<li>${check}</li>`)}
+      </ul>
+    </div>
+  `;
+}
+
+/**
+ * @description Render the restore section.  Restores are run by the PG Farm administrators.
+ * @returns {TemplateResult}
+ */
+function renderRestore() {
+  return html`
+    <section>
+      <h3>Restoring a Backup</h3>
+      <p>
+        Restores are run by the PG Farm administrators. To request one, <a href="/contact">contact PG Farm</a>
+        with the organization (<strong>${this.orgName}</strong>), the instance (<strong>${this.instanceName}</strong>)
+        and the month you want to restore. If you don't give a month, the most recent successful backup is used.
+      </p>
+      <p>
+        <strong>A restore replaces all data on the instance</strong>, for every database on it. Any changes made
+        after the backup are lost, and the instance is unavailable while the restore runs.
+      </p>
+      <p>
+        You can also restore backup files yourself, for example a single table or a copy on your own computer.
+        See <a href="/docs/database-backups#restoring-a-backup">restoring a backup</a>.
+      </p>
     </section>
   `;
 }

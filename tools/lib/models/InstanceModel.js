@@ -119,6 +119,23 @@ class InstanceModel extends BaseModel {
   }
 
   /**
+   * @method testBackupLocation
+   * @description Test that the PG Farm backup service account can use a custom gs:// backup
+   * location without saving it
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   * @param {String} gcsPath gs:// path.  Optional, defaults to the saved custom location
+   *
+   * @returns {Promise<Object>}
+   */
+  testBackupLocation(org, instance, gcsPath) {
+    instance = this.formatName(instance);
+    this.store.data.backupConfig.purge();
+    return this.service.testBackupConfig(org, instance, gcsPath);
+  }
+
+  /**
    * @method clearBackupLocation
    * @description Revert an instance to the PG Farm backup location
    *

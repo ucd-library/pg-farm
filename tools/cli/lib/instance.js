@@ -309,6 +309,7 @@ class Instances {
    * @param {String} gsPath gs:// path to set
    * @param {Object} opts
    * @param {Boolean} opts.clear revert to the PG Farm backup location
+   * @param {Boolean} opts.test test access to gsPath (or the saved custom location) without saving
    * @param {String} opts.output output format
    *
    * @returns {Promise<void>}
@@ -317,6 +318,13 @@ class Instances {
     let { organization, instance } = this.parseOrg(name);
 
     let resp;
+    if( opts.test ) {
+      if( !opts.output ) console.log(`Testing ${gsPath || 'the saved backup location'}...`);
+      resp = await instanceModel.testBackupLocation(organization, instance, gsPath);
+      print.display(resp, opts.output, print.backupLocationTest);
+      process.exit(resp.error ? 1 : 0);
+    }
+
     if( opts.clear ) {
       resp = await instanceModel.clearBackupLocation(organization, instance);
     } else if( gsPath ) {

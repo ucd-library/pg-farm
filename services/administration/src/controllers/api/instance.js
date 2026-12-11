@@ -336,6 +336,7 @@ router.get('/:organization/:instance/backup',
     let resp = await backup.getStatus(req.context);
     if( !isPgFarmAdmin(req) ) {
       resp.userBackup.rateLimited = true;
+      backup.redactDefaultLocation(resp);
     } else {
       resp.userBackup = {allowed: true, nextAllowedAt: null, rateLimited: false};
     }
@@ -357,6 +358,22 @@ router.put('/:organization/:instance/backup/config',
       return res.status(400).json({message: 'gcsPath is required.  Use DELETE to revert to the PG Farm backup location.'});
     }
     let resp = await backup.setConfig(req.context, gcsPath);
+    if( !isPgFarmAdmin(req) ) backup.redactDefaultLocation(resp);
+    res.json(resp);
+  } catch(e) {
+    handleBackupError(res, e);
+  }
+});
+
+/** Test access to a custom gs:// backup location without saving it.  Body: {gcsPath},
+ * defaults to the saved custom location **/
+router.post('/:organization/:instance/backup/config/test',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  async (req, res) => {
+  try {
+    let resp = await backup.testLocation(req.context, req.body?.gcsPath);
     res.json(resp);
   } catch(e) {
     handleBackupError(res, e);
@@ -371,6 +388,7 @@ router.delete('/:organization/:instance/backup/config',
   async (req, res) => {
   try {
     let resp = await backup.setConfig(req.context, null);
+    if( !isPgFarmAdmin(req) ) backup.redactDefaultLocation(resp);
     res.json(resp);
   } catch(e) {
     handleBackupError(res, e);
@@ -388,7 +406,9 @@ router.post('/:organization/:instance/backup',
       trigger : isPgFarmAdmin(req) ? 'ADMIN' : 'USER'
     });
     promise.catch(() => {}); // errors are recorded on the backup record
-    res.status(202).json(backup._formatRecord(record));
+    let resp = backup._formatRecord(record);
+    if( !isPgFarmAdmin(req) ) backup.redactDefaultLocation(resp);
+    res.status(202).json(resp);
   } catch(e) {
     handleBackupError(res, e);
   }

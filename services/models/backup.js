@@ -219,10 +219,7 @@ class BackupModel {
     ctx = getContext(ctx);
 
     if( gcsPath ) {
-      let parsed = this.parseGcsPath(gcsPath);
-      if( parsed.bucket === config.backup.bucket ) {
-        throw new BackupError('The PG Farm backup bucket can not be used as a custom backup location');
-      }
+      let parsed = this._parseCustomPath(gcsPath);
       await this.validateLocation(parsed.url);
       gcsPath = parsed.url;
     } else {
@@ -236,6 +233,88 @@ class BackupModel {
 
     logger.info('Backup location updated', {gcsPath: gcsPath || 'default'}, ctx.logSignal);
     return this.getConfig(ctx);
+  }
+
+  /**
+   * @method testLocation
+   * @description test that the backup service account can use a custom gs:// location,
+   * without saving it.  Defaults to the instance's saved custom location.
+   *
+   * @param {Object} ctx context with instance
+   * @param {String} gcsPath optional gs:// path.  Defaults to the saved custom location
+   *
+   * @returns {Promise<Object>} {ok, gcsPath, bucket, location, checks}
+   */
+  async testLocation(ctx, gcsPath) {
+    ctx = getContext(ctx);
+
+    if( !gcsPath ) {
+      let backupConfig = await this.getConfig(ctx);
+      if( !backupConfig.isCustom ) {
+        throw new BackupError('No custom backup location is set for this instance.  Provide a gs:// path to test.');
+      }
+      gcsPath = backupConfig.gcsPath;
+    }
+
+    let parsed = this._parseCustomPath(gcsPath);
+    let resp = await this.validateLocation(parsed.url);
+
+    return {
+      ok : true,
+      gcsPath : parsed.url,
+      bucket : resp.bucket,
+      location : resp.location,
+      checks : [
+        `bucket gs://${resp.bucket} is readable`,
+        `bucket is in the ${resp.location} region`,
+        'write a test file',
+        'read the test file',
+        'delete the test file'
+      ]
+    };
+  }
+
+  /**
+   * @method _parseCustomPath
+   * @description parse a custom gs:// backup location, refusing the PG Farm backup bucket
+   *
+   * @param {String} gcsPath gs:// path
+   *
+   * @returns {Object} see parseGcsPath()
+   */
+  _parseCustomPath(gcsPath) {
+    let parsed = this.parseGcsPath(gcsPath);
+    if( parsed.bucket === config.backup.bucket ) {
+      throw new BackupError('The PG Farm backup bucket can not be used as a custom backup location');
+    }
+    return parsed;
+  }
+
+  /**
+   * @method redactDefaultLocation
+   * @description remove the PG Farm backup bucket from a backup status or config response.
+   * Used for users that are not PG Farm admins, they don't need to know where PG Farm
+   * stores backups.  Custom locations are kept.
+   *
+   * @param {Object} resp getStatus(), getConfig() or _formatRecord() response.  Modified in place
+   *
+   * @returns {Object} resp
+   */
+  redactDefaultLocation(resp) {
+    if( !resp ) return resp;
+
+    let cfg = resp.config || (('isCustom' in resp) ? resp : null);
+    if( cfg ) {
+      delete cfg.defaultBucket;
+      if( !cfg.isCustom ) cfg.root = null;
+    }
+
+    let records = ('backupId' in resp) ? [resp] :
+      [resp.lastBackup, resp.lastAttempt, ...(resp.running || []), ...(resp.history || [])];
+    for( let record of records ) {
+      if( record && !record.customLocation ) record.location = null;
+    }
+    return resp;
   }
 
   /**

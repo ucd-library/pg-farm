@@ -88,6 +88,7 @@ program.command('backup-location <org/instance> [gsPath]')
   .description('Show or set a custom gs:// backup location (bucket must be in the PG Farm region and '+
     'grant the PG Farm backup service account access). See /docs/database-backups '+print.dbAdminOnlyMsg())
   .option('-c, --clear', 'Revert to the PG Farm backup location')
+  .option('-t, --test', 'Test that PG Farm can write to, read from and delete from gsPath (or the saved custom location) without saving it')
   .action((instanceName, gsPath, opts, cmd) => {
     instance.backupLocation(instanceName, gsPath, cmd.optsWithGlobals());
   });

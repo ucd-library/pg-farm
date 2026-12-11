@@ -19,6 +19,9 @@ import IdGenerator from '@ucd-lib/pgfarm-client/utils/IdGenerator.js';
  * @prop {Boolean} saving - true while the location is being validated/saved
  * @prop {Boolean} backingUp - true while a backup request is being sent
  * @prop {String} locationError - validation error for the location form
+ * @prop {Boolean} testing - true while a custom location access test is running
+ * @prop {Object} testResult - result of the last access test {ok, gcsPath, checks} or {ok: false, message}
+ * @prop {Number} now - current time, updated while polling so the elapsed time re-renders
  */
 export default class AppAdminDatabaseBackups extends Mixin(LitElement)
   .with(MainDomElement, LitCorkUtils) {
@@ -32,7 +35,10 @@ export default class AppAdminDatabaseBackups extends Mixin(LitElement)
       gcsPath: { type: String },
       saving: { type: Boolean },
       backingUp: { type: Boolean },
-      locationError: { type: String }
+      locationError: { type: String },
+      testing: { type: Boolean },
+      testResult: { type: Object },
+      now: { type: Number }
     }
   }
 
@@ -50,6 +56,12 @@ export default class AppAdminDatabaseBackups extends Mixin(LitElement)
     this.saving = false;
     this.backingUp = false;
     this.locationError = '';
+    this.testing = false;
+    this.testResult = null;
+    this.now = Date.now();
+
+    this.pollInterval = 5000;
+    this._pollTimer = null;
 
     this.dataCtl = new PageDataController(this);
     this.idGen = new IdGenerator({randomPrefix: true});
@@ -63,10 +75,15 @@ export default class AppAdminDatabaseBackups extends Mixin(LitElement)
    * @returns {Promise<void>}
    */
   async _onAppStateUpdate(e){
-    if ( e.page !== this.pageId ) return;
+    if ( e.page !== this.pageId ) {
+      this._stopPolling();
+      return;
+    }
+    this._stopPolling();
     this.orgName = e.location?.path?.[1] || '';
     this.dbName = e.location?.path?.[2] || '';
     this.locationError = '';
+    this.testResult = null;
     this.AppStateModel.showLoading();
 
     let r = await this.dataCtl.get([
@@ -97,6 +114,80 @@ export default class AppAdminDatabaseBackups extends Mixin(LitElement)
     this.gcsPath = config.gcsPath || '';
 
     this.AppStateModel.hideLoading();
+
+    if ( this.isRunning ) this._startPolling();
+  }
+
+  /**
+   * @description Stop polling when the element is removed from the page
+   * @returns {void}
+   */
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._stopPolling();
+  }
+
+  /**
+   * @description Poll the backup status while a backup or restore is running so the page
+   * updates when it finishes, without a page refresh
+   * @returns {void}
+   */
+  _startPolling() {
+    if ( this._pollTimer ) return;
+    this._pollTimer = setInterval(() => this._poll(), this.pollInterval);
+  }
+
+  /**
+   * @description Stop polling the backup status
+   * @returns {void}
+   */
+  _stopPolling() {
+    if ( !this._pollTimer ) return;
+    clearInterval(this._pollTimer);
+    this._pollTimer = null;
+  }
+
+  /**
+   * @description Fetch the backup status.  When the running backup/restore finishes, stop
+   * polling and show a toast with the result.
+   * @returns {Promise<void>}
+   */
+  async _poll() {
+    this.now = Date.now();
+    const running = this.dataCtl?.backupStatus?.running?.[0];
+    const r = await this.InstanceModel.getBackupStatus(this.orgName, this.instanceName);
+    if ( !this._pollTimer || r.state !== 'loaded' ) return;
+
+    this.dataCtl.backupStatus = r.payload;
+    this.requestUpdate();
+    if ( this.isRunning ) return;
+
+    this._stopPolling();
+    if ( !running ) return;
+
+    const record = (r.payload.history || []).find(h => h.backupId === running.backupId);
+    const type = (running.type || 'backup').toLowerCase();
+    if ( !record ) return;
+    if ( record.status === 'COMPLETED' ) {
+      this.AppStateModel.showToast({text: `The ${type} of instance ${this.instanceName} completed`, type: 'success'});
+    } else {
+      this.AppStateModel.showToast({
+        text: `The ${type} of instance ${this.instanceName} ${record.status.toLowerCase()}${record.message ? ': '+record.message : ''}`,
+        type: 'error'
+      });
+    }
+  }
+
+  /**
+   * @description Time since a date, ex: '3 min'
+   * @param {String} date - date string
+   * @returns {String}
+   */
+  formatElapsed(date) {
+    if ( !date ) return '';
+    const secs = Math.max(0, Math.round((this.now - new Date(date).getTime()) / 1000));
+    if ( secs < 60 ) return `${secs} sec`;
+    return `${Math.floor(secs / 60)} min`;
   }
 
   /**
@@ -206,11 +297,51 @@ export default class AppAdminDatabaseBackups extends Mixin(LitElement)
     }
 
     this.AppStateModel.showToast({
-      text: `Backup of instance ${this.instanceName} started`,
-      type: 'success',
-      showOnPageLoad: true
+      text: `Backup of instance ${this.instanceName} started. This page will update when it finishes.`,
+      type: 'success'
     });
-    this.AppStateModel.refresh();
+
+    // show the running backup right away, then poll until it finishes
+    this.dataCtl.backupStatus = {
+      ...this.dataCtl.backupStatus,
+      running: [r.payload]
+    };
+    this.now = Date.now();
+    this.requestUpdate();
+    this._startPolling();
+  }
+
+  /**
+   * @description Test that PG Farm can use a custom backup location, without saving it.
+   * Tests the path in the form, or the saved custom location.
+   * @param {Object} opts
+   * @param {Boolean} opts.saved - test the saved custom location instead of the form value
+   * @returns {Promise<void>}
+   */
+  async _onTestAccessClick(opts={}) {
+    if ( this.testing ) return;
+    this.locationError = '';
+    this.testResult = null;
+
+    const gcsPath = opts.saved ? this.backupConfig.gcsPath : this.gcsPath.trim();
+    if ( !gcsPath || !gcsPath.startsWith('gs://') ) {
+      this.locationError = 'The backup location must start with gs://';
+      return;
+    }
+
+    this.testing = true;
+    const r = await this.InstanceModel.testBackupLocation(this.orgName, this.instanceName, gcsPath);
+    this.testing = false;
+
+    if ( r.state === 'error' ) {
+      this.testResult = {
+        ok: false,
+        gcsPath,
+        message: r.error?.payload?.message || r.error?.message || 'Unable to test backup location'
+      };
+      return;
+    }
+    this.testResult = r.payload;
   }
 
   /**

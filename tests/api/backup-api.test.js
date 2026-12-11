@@ -81,6 +81,7 @@ describe('backup API', function () {
       ['post', '/backup'],
       ['put', '/backup/config'],
       ['delete', '/backup/config'],
+      ['post', '/backup/config/test'],
     ];
 
     for (const [method, path] of instanceAdminRoutes) {
@@ -109,7 +110,6 @@ describe('backup API', function () {
       const res = await request(asUser(instanceAdmin)).get(`${BASE}/backup`);
       assert.equal(res.status, 200);
       assert.isFalse(res.body.config.isCustom);
-      assert.equal(res.body.config.root, `gs://${config.backup.bucket}/${ORG}/${INST}`);
       assert.equal(res.body.config.serviceAccount, config.backup.serviceAccount);
       assert.isNull(res.body.lastBackup);
       assert.deepEqual(res.body.history, []);
@@ -121,6 +121,100 @@ describe('backup API', function () {
       const res = await request(users.admin).get(`${BASE}/backup`);
       assert.equal(res.status, 200);
       assert.isFalse(res.body.userBackup.rateLimited);
+    });
+
+    it('hides the PG Farm backup bucket from instance admins', async function () {
+      completeRun();
+      let res = await request(asUser(instanceAdmin)).post(`${BASE}/backup`);
+      assert.equal(res.status, 202);
+      assert.isNull(res.body.location, 'start response should not include the PG Farm bucket');
+      await waitForIdle();
+
+      res = await request(asUser(instanceAdmin)).get(`${BASE}/backup`);
+      assert.equal(res.status, 200);
+      assert.isNull(res.body.config.root);
+      assert.notProperty(res.body.config, 'defaultBucket');
+      assert.isNull(res.body.lastBackup.location);
+      assert.isNull(res.body.history[0].location);
+      assert.notInclude(JSON.stringify(res.body), config.backup.bucket);
+    });
+
+    it('shows the PG Farm backup bucket to PG Farm admins', async function () {
+      completeRun();
+      let res = await request(users.admin).post(`${BASE}/backup`);
+      assert.equal(res.status, 202);
+      await waitForIdle();
+
+      res = await request(users.admin).get(`${BASE}/backup`);
+      assert.equal(res.body.config.root, `gs://${config.backup.bucket}/${ORG}/${INST}`);
+      assert.equal(res.body.config.defaultBucket, `gs://${config.backup.bucket}`);
+      assert.match(res.body.lastBackup.location, new RegExp(`^gs://${config.backup.bucket}/`));
+    });
+
+    it('shows a custom location to instance admins', async function () {
+      sinon.stub(backup, 'validateLocation').resolves({ bucket: 'lab-bucket', location: 'US-CENTRAL1' });
+      let res = await request(asUser(instanceAdmin)).put(`${BASE}/backup/config`).send({ gcsPath: 'gs://lab-bucket/pgfarm' });
+      assert.equal(res.status, 200);
+
+      completeRun();
+      res = await request(asUser(instanceAdmin)).post(`${BASE}/backup`);
+      assert.equal(res.status, 202);
+      await waitForIdle();
+
+      res = await request(asUser(instanceAdmin)).get(`${BASE}/backup`);
+      assert.equal(res.body.config.root, `gs://lab-bucket/pgfarm/${ORG}/${INST}`);
+      assert.match(res.body.lastBackup.location, /^gs:\/\/lab-bucket\/pgfarm\//);
+    });
+  });
+
+  describe('POST /backup/config/test', function () {
+
+    it('tests a location without saving it', async function () {
+      const validate = sinon.stub(backup, 'validateLocation').resolves({ bucket: 'lab-bucket', location: 'US-CENTRAL1' });
+      const res = await request(asUser(instanceAdmin)).post(`${BASE}/backup/config/test`).send({ gcsPath: 'gs://lab-bucket/pgfarm/' });
+      assert.equal(res.status, 200);
+      assert.isTrue(res.body.ok);
+      assert.equal(res.body.gcsPath, 'gs://lab-bucket/pgfarm');
+      assert.equal(res.body.bucket, 'lab-bucket');
+      assert.lengthOf(res.body.checks, 5);
+      assert.equal(validate.firstCall.args[0], 'gs://lab-bucket/pgfarm');
+
+      const status = await request(asUser(instanceAdmin)).get(`${BASE}/backup`);
+      assert.isFalse(status.body.config.isCustom, 'testing must not save the location');
+    });
+
+    it('tests the saved custom location when no path is given', async function () {
+      const validate = sinon.stub(backup, 'validateLocation').resolves({ bucket: 'lab-bucket', location: 'US-CENTRAL1' });
+      await request(asUser(instanceAdmin)).put(`${BASE}/backup/config`).send({ gcsPath: 'gs://lab-bucket/saved' });
+      validate.resetHistory();
+
+      const res = await request(asUser(instanceAdmin)).post(`${BASE}/backup/config/test`).send({});
+      assert.equal(res.status, 200);
+      assert.equal(res.body.gcsPath, 'gs://lab-bucket/saved');
+      assert.equal(validate.firstCall.args[0], 'gs://lab-bucket/saved');
+    });
+
+    it('returns 400 with no path and no saved custom location', async function () {
+      const validate = sinon.stub(backup, 'validateLocation');
+      const res = await request(asUser(instanceAdmin)).post(`${BASE}/backup/config/test`).send({});
+      assert.equal(res.status, 400);
+      assert.match(res.body.message, /No custom backup location/);
+      assert.isFalse(validate.called);
+    });
+
+    it('refuses the PG Farm backup bucket', async function () {
+      const validate = sinon.stub(backup, 'validateLocation');
+      const res = await request(asUser(instanceAdmin)).post(`${BASE}/backup/config/test`)
+        .send({ gcsPath: `gs://${config.backup.bucket}/mine` });
+      assert.equal(res.status, 400);
+      assert.isFalse(validate.called);
+    });
+
+    it('returns the access check error', async function () {
+      sinon.stub(backup, 'validateLocation').rejects(new backup.BackupError('Unable to write to gs://lab-bucket/pgfarm as sa. Make sure sa has the Storage Object Admin role'));
+      const res = await request(asUser(instanceAdmin)).post(`${BASE}/backup/config/test`).send({ gcsPath: 'gs://lab-bucket/pgfarm' });
+      assert.equal(res.status, 400);
+      assert.match(res.body.message, /Storage Object Admin/);
     });
   });
 

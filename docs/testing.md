@@ -75,7 +75,7 @@ instance and database created by earlier ones.
 | `06-sleep-wake.test.js` | Stop/start, sleep and wake through the gateway |
 | `07-database-features.test.js` | `restart-api`, `update-api-cache`, `expose-table`, `init` |
 | `08-public-user.test.js` | `instance public-user` status/enable/disable |
-| `09-backup.test.js` | `backup-status`, `backup-location`; with `E2E_BACKUP=true` a real backup and a real restore verified against known data; with `E2E_ARCHIVE=true` also archive and restore from archive |
+| `09-backup.test.js` | `backup-status`, `backup-location`, `backup-location --test` (no saved location, unreadable bucket); with `E2E_BACKUP=true` a real backup and a real restore verified against known data; with `E2E_ARCHIVE=true` also archive and restore from archive |
 
 Test resources use fixed names prefixed with `e2e-` (`e2e-org`, `e2e-inst`,
 `e2e-db`). `resetE2EData()` in `helpers/db.js` deletes `e2e-%` rows directly from
@@ -193,13 +193,13 @@ every level.
 
 | File | Covers | Needs |
 |---|---|---|
-| `unit/backup-model.test.js` | Period, GCS path parsing, disk sizing, Job manifests, rate limit, size cap; `restore` source selection (last backup, period, location, 404/409); `_runRestore` (PostgREST stopped before the job, instance back to RUN, warnings, failures); `archive`; the monthly `backupAll`; `reconcileRunning` after an admin restart; custom bucket validation and service account impersonation; Job cleanup and failure log tails; no auto sleep during a backup | Nothing |
+| `unit/backup-model.test.js` | Period, GCS path parsing, disk sizing, Job manifests, rate limit, size cap; `restore` source selection (last backup, period, location, 404/409); `_runRestore` (PostgREST stopped before the job, instance back to RUN, warnings, failures); `archive`; the monthly `backupAll`; `reconcileRunning` after an admin restart; custom bucket validation, `testLocation` and service account impersonation; hiding the PG Farm bucket (`redactDefaultLocation`); Job cleanup and failure log tails; no auto sleep during a backup | Nothing |
 | `unit/backup-job-runner.test.js` | `services/backup-job/index.js` upload/download: staging, month overwrite, `backup.json`, retention pruning, failure handling. Uses a fake `gcloud` (`tests/helpers/fake-gcloud/`) that mimics real `gcloud storage` output, including `#generation` suffixes on `storage_url` | Nothing |
 | `integration/backup-scripts.test.js` | Runs the real dump and restore bash scripts from the backup model in the test Postgres container: roles and custom format dumps, then a restore over changed data **while clients keep reconnecting, like a PostgREST pod that is still shutting down**, checking rows, tables and grants match the dump | Docker |
 | `integration/backup.test.js` | Backup schema re-apply, backup records and config in the admin DB, last-backup lookups, rows removed with the instance | Docker |
-| `api/backup-api.test.js` | Status and history, 24h rate limit for instance admins (none for PG Farm admins, failed runs not counted), 409 while running, location validation, last backup time on the instance, restore | Docker |
+| `api/backup-api.test.js` | Status and history, 24h rate limit for instance admins (none for PG Farm admins, failed runs not counted), 409 while running, location validation, `POST /backup/config/test` (saved or given path, PG Farm bucket refused, error messages, nothing saved), PG Farm bucket hidden from instance admins but shown to PG Farm admins and custom locations always shown, last backup time on the instance, restore | Docker |
 | `gateway/http-proxy-restore.test.js`, `gateway/pg-proxy-restore.test.js` | PostgREST requests get a 503 and Postgres logins are refused while an instance is RESTORING or ARCHIVING, without waking it | Docker |
-| `e2e/cli/09-backup.test.js` | CLI `backup-status`, `backup-location`; real backup and restore with `E2E_BACKUP=true`; archive with `E2E_ARCHIVE=true` | Dev cluster (or local stack) |
+| `e2e/cli/09-backup.test.js` | CLI `backup-status`, `backup-location`, `backup-location --test`; real backup and restore with `E2E_BACKUP=true`; archive with `E2E_ARCHIVE=true` | Dev cluster (or local stack) |
 
 ### Manual checks on dev
 

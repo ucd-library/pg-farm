@@ -344,6 +344,37 @@ class InstanceService extends BaseService {
   }
 
   /**
+   * @method testBackupConfig
+   * @description Test that the PG Farm backup service account can use a custom gs:// backup
+   * location (bucket, region, write/read/delete a test file) without saving it
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   * @param {String} gcsPath gs:// path.  Optional, defaults to the saved custom location
+   *
+   * @returns {Promise<Object>}
+   */
+  async testBackupConfig(org, instance, gcsPath) {
+    let ido = {org, instance, action: 'backup-config-test', gcsPath: gcsPath || ''};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/${org}/${instance}/backup/config/test`,
+      fetchOptions: {
+        method : 'POST',
+        headers: serviceUtils.authHeader(),
+        body : gcsPath ? {gcsPath} : {}
+      },
+      json: true,
+      onLoading: request => this.store.onBackupConfigUpdate(ido, {request}),
+      onLoad: payload => this.store.onBackupConfigUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onBackupConfigUpdate(ido, {error})
+    });
+
+    return this.store.data.backupConfig.get(id);
+  }
+
+  /**
    * @method backup
    * @description Start a backup of an instance.  Instance admins are limited to one
    * on demand backup per day.

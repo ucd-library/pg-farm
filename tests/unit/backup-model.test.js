@@ -662,6 +662,76 @@ describe('backup model', function () {
     });
   });
 
+  describe('testLocation', function () {
+
+    it('tests the saved custom location when no path is given', async function () {
+      let ctx = makeCtx();
+      sinon.stub(client, 'getBackupConfig').resolves({gcs_path: 'gs://lab-bucket/saved'});
+      let validate = sinon.stub(backup, 'validateLocation').resolves({bucket: 'lab-bucket', location: config.backup.region});
+
+      let resp = await backup.testLocation(ctx);
+      assert.isTrue(resp.ok);
+      assert.equal(resp.gcsPath, 'gs://lab-bucket/saved');
+      assert.equal(validate.firstCall.args[0], 'gs://lab-bucket/saved');
+      assert.lengthOf(resp.checks, 5);
+    });
+
+    it('rejects with no path and no saved custom location', async function () {
+      let ctx = makeCtx();
+      sinon.stub(client, 'getBackupConfig').resolves({gcs_path: null});
+      let validate = sinon.stub(backup, 'validateLocation');
+      try {
+        await backup.testLocation(ctx);
+        assert.fail('should throw');
+      } catch(e) {
+        assert.equal(e.status, 400);
+        assert.isFalse(validate.called);
+      }
+    });
+
+    it('refuses the PG Farm backup bucket', async function () {
+      let validate = sinon.stub(backup, 'validateLocation');
+      try {
+        await backup.testLocation(makeCtx(), `gs://${config.backup.bucket}/mine`);
+        assert.fail('should throw');
+      } catch(e) {
+        assert.equal(e.status, 400);
+        assert.isFalse(validate.called);
+      }
+    });
+  });
+
+  describe('redactDefaultLocation', function () {
+
+    it('removes the PG Farm bucket from a status response but keeps custom locations', function () {
+      let resp = backup.redactDefaultLocation({
+        config : {isCustom: false, root: 'gs://pgfarm/o/i', defaultBucket: 'gs://pgfarm'},
+        lastBackup : {backupId: '1', location: 'gs://lab/o/i/2026-11', customLocation: true},
+        lastAttempt : {backupId: '2', location: 'gs://pgfarm/o/i/2026-12', customLocation: false},
+        running : [],
+        history : [
+          {backupId: '2', location: 'gs://pgfarm/o/i/2026-12', customLocation: false},
+          {backupId: '1', location: 'gs://lab/o/i/2026-11', customLocation: true}
+        ]
+      });
+      assert.isNull(resp.config.root);
+      assert.notProperty(resp.config, 'defaultBucket');
+      assert.equal(resp.lastBackup.location, 'gs://lab/o/i/2026-11');
+      assert.isNull(resp.lastAttempt.location);
+      assert.deepEqual(resp.history.map(r => r.location), [null, 'gs://lab/o/i/2026-11']);
+    });
+
+    it('keeps a custom root in a config response', function () {
+      let resp = backup.redactDefaultLocation({isCustom: true, root: 'gs://lab/pgfarm/o/i', gcsPath: 'gs://lab/pgfarm'});
+      assert.equal(resp.root, 'gs://lab/pgfarm/o/i');
+    });
+
+    it('redacts a single record', function () {
+      let resp = backup.redactDefaultLocation({backupId: '3', location: 'gs://pgfarm/o/i/2026-12', customLocation: false});
+      assert.isNull(resp.location);
+    });
+  });
+
   describe('validateLocation', function () {
 
     let gcloud;
