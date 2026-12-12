@@ -80,6 +80,22 @@ program.command('backup-all')
     process.exit(resp.error ? 1 : 0);
   });
 
+program.command('password-rotation-report')
+  .description('Show password rotation status for all instances')
+  .action(async (opts) => {
+    let resp = await adminModel.passwordRotationReport();
+    print.display(resp, opts.output, print.passwordRotationReport);
+    process.exit(resp.error ? 1 : 0);
+  });
+
+program.command('rotate-passwords')
+  .description('Run the weekly password rotation of all instances now.  Running instances are rotated, sleeping instances rotate on next start')
+  .action(async (opts) => {
+    let resp = await adminModel.rotatePasswords();
+    print.display(resp, opts.output);
+    process.exit(resp.error ? 1 : 0);
+  });
+
 program.command('sleep')
   .description('run the cron to sleep instances now')
   .action(async (opts) => {

@@ -1,5 +1,5 @@
 import {Router} from 'express';
-import {admin as model, instance as instanceModel, backup, database, publicUser} from '../../../../models/index.js';
+import {admin as model, instance as instanceModel, backup, database, publicUser, passwordRotation} from '../../../../models/index.js';
 import config from '../../../../lib/config.js';
 import keycloak from '../../../../lib/keycloak.js';
 import client from '../../../../lib/pg-admin-client.js';
@@ -278,20 +278,15 @@ router.post('/:organization/:instance/sync-users',
   async (req, res) => {
   try {
 
-    let result = await instanceModel.remoteSyncUsers(req.context,
-      req.query['update-passwords'] === 'true',
-      req.query['hard-reset'] === 'true'
-    );
+    let rotate = req.query['update-passwords'] === 'true';
+    let restartPgRest = req.query['hard-reset'] === 'true' ? true : undefined;
 
+    // a rotation is recorded in the password rotation status, a plain sync is not
+    let result = rotate ?
+      await passwordRotation.rotate(req.context, {restartPgRest}) :
+      await instanceModel.syncUsers(req.context, {restartPgRest});
 
-    let status = 0;
-    result.forEach(r => {
-      if( r.response.status > status ) {
-        status = r.response.status;
-      }
-    });
-
-    res.status(status).json(result);
+    res.json(result);
   } catch(e) {
     handleError(res, e);
   }

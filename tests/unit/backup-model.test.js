@@ -483,7 +483,7 @@ describe('backup model', function () {
 
   describe('_runRestore', function () {
 
-    let ctx, update, pgRestStop, runJob, startInstance;
+    let ctx, update, pgRestStop, runJob, startInstance, syncUsers;
     beforeEach(function () {
       ctx = cloneableCtx(makeCtx());
       update = sinon.stub(client, 'updateBackupRecord').callsFake(async (id, props) => ({instance_backup_id: id, ...props}));
@@ -496,7 +496,25 @@ describe('backup model', function () {
         starting : true, instance : Promise.resolve(), pgrest : Promise.resolve()
       });
       sinon.stub(backup.models.publicUser, 'reconcile').resolves('none');
+      syncUsers = sinon.stub(backup.models.instance, 'syncUsers').resolves({users: []});
       runJob = sinon.stub(backup, 'runJob').resolves({jobName: 'restore-r1', warnings: []});
+    });
+
+    it('re-applies the current passwords after the restore job, before PostgREST starts', async function () {
+      await backup._runRestore(ctx, {instance_backup_id: 'r1', location: 'gs://x/y'}, {});
+      assert.isTrue(syncUsers.calledOnce);
+      assert.deepEqual(syncUsers.firstCall.args[1], {restartPgRest: false});
+      assert.isTrue(syncUsers.calledAfter(runJob));
+      assert.isTrue(syncUsers.calledBefore(startInstance));
+    });
+
+    it('completes with a message when re-applying passwords fails', async function () {
+      syncUsers.rejects(new Error('pg-helper down'));
+      let final = await backup._runRestore(ctx, {instance_backup_id: 'r1', location: 'gs://x/y'}, {});
+      assert.equal(final.status, 'COMPLETED');
+      assert.include(final.message, 'sync-users');
+      assert.include(final.message, 'pg-helper down');
+      assert.isTrue(startInstance.calledOnce);
     });
 
     it('stops PostgREST, runs the restore job and returns the instance to RUN', async function () {

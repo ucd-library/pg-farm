@@ -191,6 +191,17 @@ const config = {
     diskMinGb : parseInt(env.BACKUP_DISK_MIN_GB || 10),
   },
 
+  // weekly rotation of instance user passwords.  See models/password-rotation.js
+  passwordRotation : {
+    enabled : env.PASSWORD_ROTATION_ENABLED ? env.PASSWORD_ROTATION_ENABLED === 'true' : true,
+    // weekly, 3am Sunday (America/Los_Angeles)
+    cron : env.PASSWORD_ROTATION_CRON || '0 3 * * 0',
+    // instances asleep during the weekly rotation are rotated by this sweep once running again
+    dueCron : env.PASSWORD_ROTATION_DUE_CRON || '*/10 * * * *',
+    // number of instances rotated at the same time
+    concurrency : parseInt(env.PASSWORD_ROTATION_CONCURRENCY || 2)
+  },
+
   // Keycloak configuration
   oidc : {
     tokenCacheTTL : env.OIDC_TOKEN_CACHE_TTL || 1000*60*5,
@@ -248,7 +259,8 @@ const config = {
       get INSTANCE_CONFIG() { return config.adminDb.schema+'.k8s_config_property' },
       get SERVICE_ACCOUNT() { return config.adminDb.schema+'.service_account' },
       get INSTANCE_BACKUP() { return config.adminDb.schema+'.instance_backup' },
-      get INSTANCE_BACKUP_CONFIG() { return config.adminDb.schema+'.instance_backup_config' }
+      get INSTANCE_BACKUP_CONFIG() { return config.adminDb.schema+'.instance_backup_config' },
+      get INSTANCE_PASSWORD_ROTATION() { return config.adminDb.schema+'.instance_password_rotation' }
     },
     views : {
       get INSTANCE() { return config.adminDb.schema+'.instance_view' },
@@ -301,7 +313,19 @@ const config = {
 
   pgHelper : {
     image : BASE_IMAGE,
-    port : env.PG_HELPER_PORT || 3000
+    port : env.PG_HELPER_PORT || 3000,
+    // requests from the admin service to the pg-helper sidecar are signed with an ed25519 key.
+    // The admin service has the private key, instance pods only get the public key(s).
+    signing : {
+      // private key PEM, or a file containing it (k8s secret mount).  Admin service only.
+      privateKey : env.PG_HELPER_SIGNING_KEY || '',
+      privateKeyFile : env.PG_HELPER_SIGNING_KEY_FILE || '/etc/pgfarm/pg-helper-signing/private.pem',
+      // public key PEM(s) accepted by the sidecar.  Multiple keys allow key rotation.  When
+      // empty, the admin service derives the public key from the private key.
+      publicKeys : env.PG_HELPER_PUBLIC_KEYS || '',
+      // max clock skew allowed for signed requests
+      maxSkewMs : parseInt(env.PG_HELPER_SIGNING_MAX_SKEW_MS || 60000)
+    }
   },
 
   // Proxy configuration

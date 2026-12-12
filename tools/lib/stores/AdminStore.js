@@ -15,7 +15,9 @@ class AdminStore extends BaseStore {
       UCD_IAM_PROFILE_UPDATE : 'admin-ucd-iam-profile-update',
       PUBLIC_USER_REPORT_UPDATE : 'admin-public-user-report-update',
       BACKUP_REPORT_UPDATE : 'admin-backup-report-update',
-      BACKUP_RUN_UPDATE : 'admin-backup-run-update'
+      BACKUP_RUN_UPDATE : 'admin-backup-run-update',
+      PASSWORD_ROTATION_REPORT_UPDATE : 'admin-password-rotation-report-update',
+      PASSWORD_ROTATION_RUN_UPDATE : 'admin-password-rotation-run-update'
     };
   }
 
@@ -40,6 +42,22 @@ class AdminStore extends BaseStore {
       payloadUtils.generate(ido, payload),
       this.data.actions,
       this.events.BACKUP_RUN_UPDATE
+    );
+  }
+
+  onPasswordRotationReportUpdate(ido, payload) {
+    this._set(
+      payloadUtils.generate(ido, payload),
+      this.data.actions,
+      this.events.PASSWORD_ROTATION_REPORT_UPDATE
+    );
+  }
+
+  onPasswordRotationRunUpdate(ido, payload) {
+    this._set(
+      payloadUtils.generate(ido, payload),
+      this.data.actions,
+      this.events.PASSWORD_ROTATION_RUN_UPDATE
     );
   }
 

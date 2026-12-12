@@ -1333,6 +1333,135 @@ class PgFarmAdminClient {
   }
 
   /**
+   * @method setInstanceUserPendingPasswords
+   * @description set the pending password for instance users.  Pending passwords are promoted
+   * with promoteInstanceUserPendingPasswords() once the instance has them.
+   *
+   * @param {String} instanceId instance id
+   * @param {Array} users [{username, password}]
+   *
+   * @returns {Promise<Number>} number of users updated
+   */
+  async setInstanceUserPendingPasswords(instanceId, users=[]) {
+    if( !users.length ) return 0;
+    let resp = await client.query(`
+      UPDATE ${config.adminDb.tables.INSTANCE_USER} iu
+      SET pending_password = v.password
+      FROM (SELECT unnest($2::text[]) AS username, unnest($3::text[]) AS password) v,
+        ${config.adminDb.tables.USER} u
+      WHERE iu.instance_id = $1 AND u.user_id = iu.user_id AND u.username = v.username
+    `, [instanceId, users.map(u => u.username), users.map(u => u.password)]);
+    return resp.rowCount;
+  }
+
+  /**
+   * @method promoteInstanceUserPendingPasswords
+   * @description make the pending passwords of an instance's users their current passwords
+   *
+   * @param {String} instanceId instance id
+   * @param {Array<String>} usernames optional, only promote these users
+   *
+   * @returns {Promise<Number>} number of users updated
+   */
+  async promoteInstanceUserPendingPasswords(instanceId, usernames=null) {
+    let args = [instanceId];
+    let userFilter = '';
+    if( usernames ) {
+      args.push(usernames);
+      userFilter = `AND iu.user_id IN (SELECT user_id FROM ${config.adminDb.tables.USER} WHERE username = ANY($2::text[]))`;
+    }
+    let resp = await client.query(`
+      UPDATE ${config.adminDb.tables.INSTANCE_USER} iu
+      SET password = pending_password, pending_password = NULL
+      WHERE iu.instance_id = $1 AND iu.pending_password IS NOT NULL ${userFilter}
+    `, args);
+    return resp.rowCount;
+  }
+
+  /**
+   * @method getPasswordRotation
+   * @description get the password rotation status for an instance
+   *
+   * @param {String} instanceId instance id
+   *
+   * @returns {Promise<Object>} {instance_id, due, rotated_at, last_attempt_at, last_error}
+   */
+  async getPasswordRotation(instanceId) {
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION}
+      WHERE instance_id = $1
+    `, [instanceId]);
+    return resp.rows[0] || {instance_id: instanceId, due: false, rotated_at: null, last_attempt_at: null, last_error: null};
+  }
+
+  /**
+   * @method updatePasswordRotation
+   * @description create or update the password rotation status for an instance
+   *
+   * @param {String} instanceId instance id
+   * @param {Object} opts
+   * @param {Boolean} opts.due rotation is due on next start
+   * @param {Date} opts.rotatedAt last successful rotation
+   * @param {Date} opts.lastAttemptAt last rotation attempt
+   * @param {String|null} opts.lastError last rotation error, null on success
+   *
+   * @returns {Promise<Object>}
+   */
+  async updatePasswordRotation(instanceId, opts={}) {
+    let current = await this.getPasswordRotation(instanceId);
+    let resp = await client.query(`
+      INSERT INTO ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION}
+        (instance_id, due, rotated_at, last_attempt_at, last_error, updated_at)
+      VALUES ($1, $2, $3, $4, $5, now())
+      ON CONFLICT (instance_id) DO UPDATE
+        SET due = EXCLUDED.due, rotated_at = EXCLUDED.rotated_at, last_attempt_at = EXCLUDED.last_attempt_at,
+          last_error = EXCLUDED.last_error, updated_at = now()
+      RETURNING *
+    `, [
+      instanceId,
+      opts.due !== undefined ? opts.due : current.due,
+      opts.rotatedAt !== undefined ? opts.rotatedAt : current.rotated_at,
+      opts.lastAttemptAt !== undefined ? opts.lastAttemptAt : current.last_attempt_at,
+      opts.lastError !== undefined ? opts.lastError : current.last_error
+    ]);
+    return resp.rows[0];
+  }
+
+  /**
+   * @method getPasswordRotationDue
+   * @description instances with a password rotation due that are running now
+   *
+   * @returns {Promise<Array<Object>>} [{instance_id, name, organization_id}]
+   */
+  async getPasswordRotationDue() {
+    let resp = await client.query(`
+      SELECT i.instance_id, i.name, i.organization_id
+      FROM ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION} r
+      JOIN ${config.adminDb.tables.INSTANCE} i ON i.instance_id = r.instance_id
+      WHERE r.due = true AND i.state = $1
+    `, [config.pgInstance.states.RUN]);
+    return resp.rows;
+  }
+
+  /**
+   * @method getPasswordRotationReport
+   * @description password rotation status for all instances
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getPasswordRotationReport() {
+    let resp = await client.query(`
+      SELECT i.instance_id, i.name AS instance_name, o.name AS organization_name, i.state,
+        r.due, r.rotated_at, r.last_attempt_at, r.last_error
+      FROM ${config.adminDb.tables.INSTANCE} i
+      LEFT JOIN ${config.adminDb.tables.ORGANIZATION} o ON o.organization_id = i.organization_id
+      LEFT JOIN ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION} r ON r.instance_id = i.instance_id
+      ORDER BY o.name, i.name
+    `);
+    return resp.rows;
+  }
+
+  /**
    * @method getBackupReport
    * @description Get a report of all instances with their backup configuration,
    * last backup attempt and last successful backup.

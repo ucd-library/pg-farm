@@ -137,9 +137,9 @@ if( isAdmin() ) {
     });
 
   program.command('sync-users <org/instance>')
-    .description('Sync postgres instance users')
-    .option('-r, --rotate-passwords', 'Rotate passwords for all users')
-    .option('-h, --hard-reset', 'Reset the pgfarm-authenticator as well.  This will cause a quick reset of the PG Rest service.')
+    .description('Apply the PG Farm user passwords to the instance (PG Farm admins only)')
+    .option('-r, --rotate-passwords', 'Generate new passwords for all users except the public user.  Restarts PostgREST.')
+    .option('-h, --hard-reset', 'Always restart PostgREST after the sync')
     .action((instanceName, opts) => {
       instance.syncUsers(instanceName, opts);
     });

@@ -500,7 +500,7 @@ class Instances {
     let resp = await instanceModel.syncUsers(organization, instance, opts);
 
     print.display(resp, opts.output);
-    process.exit(0);
+    process.exit(resp.error ? 1 : 0);
   }
 
 }

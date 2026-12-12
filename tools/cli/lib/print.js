@@ -475,6 +475,25 @@ class Print {
     }
   }
 
+  /**
+   * @method passwordRotationReport
+   * @description print the password rotation status of all instances
+   *
+   * @param {Array} rows password rotation report rows
+   */
+  passwordRotationReport(rows=[]) {
+    for( let row of rows ) {
+      let name = (row.organization || '_')+'/'+row.instance;
+      let status = row.lastError ? colors.red('failed') : (row.rotatedAt ? colors.green('rotated') : colors.gray('never rotated'));
+      if( row.due ) status += colors.yellow(' (due on next start)');
+      console.log(`${name} [${row.state}] ${status}`);
+      console.log(`  Last rotated: ${this.formatDate(row.rotatedAt)}`);
+      if( row.lastError ) {
+        console.log(colors.gray(`  ${this.formatDate(row.lastAttemptAt)}: ${row.lastError}`));
+      }
+    }
+  }
+
 }
 
 const print = new Print();

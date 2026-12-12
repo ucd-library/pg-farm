@@ -2,7 +2,7 @@ import {Router} from 'express';
 import keycloak from '../../../../lib/keycloak.js';
 import handleError from '../handle-errors.js';
 import pgClient from '../../../../lib/pg-admin-client.js';
-import { admin, user, publicUser, backup } from '../../../../models/index.js';
+import { admin, user, publicUser, backup, passwordRotation } from '../../../../models/index.js';
 import {createContext} from '../../../../lib/context.js';
 import config from '../../../../lib/config.js';
 import logger from '../../../../lib/logger.js';
@@ -131,6 +131,30 @@ router.post('/backups/run', keycloak.protect('admin'), async (req, res) => {
     let ctx = await createContext({requestor: req.user?.username || 'pgfarm:admin'});
     backup.backupAll(ctx)
       .catch(e => logger.error('Backup all failed', e));
+    res.status(202).json({started: true});
+  } catch(e) {
+    handleError(res, e);
+  }
+});
+
+/** Password rotation status for all instances **/
+router.get('/password-rotation', keycloak.protect('admin'), async (req, res) => {
+  try {
+    res.json(await passwordRotation.report());
+  } catch(e) {
+    handleError(res, e);
+  }
+});
+
+/**
+ * Run the weekly password rotation of all instances now.  Runs async, check the password
+ * rotation report for progress.
+ */
+router.post('/password-rotation/run', keycloak.protect('admin'), async (req, res) => {
+  try {
+    let ctx = await createContext({requestor: req.user?.username || 'pgfarm:admin'});
+    passwordRotation.rotateAll(ctx)
+      .catch(e => logger.error('Password rotation of all instances failed', e));
     res.status(202).json({started: true});
   } catch(e) {
     handleError(res, e);

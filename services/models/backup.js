@@ -756,6 +756,16 @@ class BackupModel {
         diskSize : opts.diskSize
       });
 
+      // roles.sql restores the role passwords from when the backup was taken.  Re-apply the
+      // current passwords from the admin database before PostgREST starts.
+      let syncWarning = null;
+      try {
+        await this.models.instance.syncUsers(ctx, {restartPgRest: false});
+      } catch(e) {
+        logger.error('Unable to re-apply user passwords after restore', {error: e.message}, ctx.logSignal);
+        syncWarning = 'Unable to re-apply user passwords after the restore, run pgfarm instance sync-users. '+e.message;
+      }
+
       // return instance to the RUN state and start pgRest
       let startResp = await this.models.admin.startInstance(ctx);
       if( startResp.starting ) {
@@ -773,8 +783,12 @@ class BackupModel {
         logger.error('Error reconciling public user after restore', {error: e.message}, ctx.logSignal);
       }
 
-      let message = result.warnings.length ?
-        'pg_restore reported errors for: '+result.warnings.join(', ')+'. Check the instance data.' : null;
+      let messages = [];
+      if( result.warnings.length ) {
+        messages.push('pg_restore reported errors for: '+result.warnings.join(', ')+'. Check the instance data.');
+      }
+      if( syncWarning ) messages.push(syncWarning);
+      let message = messages.length ? messages.join(' ') : null;
 
       return await client.updateBackupRecord(backupId, {
         status : 'COMPLETED',
