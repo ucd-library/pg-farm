@@ -1,6 +1,7 @@
 import client from '../lib/pg-admin-client.js';
 import logger from '../lib/logger.js';
 import config from '../lib/config.js';
+import utils from '../lib/utils.js';
 import { getContext, createContext } from '../lib/context.js';
 
 /**
@@ -61,15 +62,23 @@ class PasswordRotation {
    * Instances are woken by the gateway, which has no signing key, so the rotation can't happen
    * as part of the start.  Failures are recorded and the instance stays due.
    *
-   * @returns {Promise<Object>} {rotated, failed}
+   * Instances are set to RUN before the pod accepts connections, instances that don't answer
+   * yet are left for the next sweep.
+   *
+   * @returns {Promise<Object>} {rotated, failed, notReady}
    */
   async rotateDue() {
-    let summary = {rotated: 0, failed: 0};
+    let summary = {rotated: 0, failed: 0, notReady: 0};
     let instances = await client.getPasswordRotationDue();
 
     for( let instance of instances ) {
       let iCtx;
       try {
+        if( !(await utils.isAlive(instance.hostname, instance.port, 2000)) ) {
+          summary.notReady++;
+          continue;
+        }
+
         iCtx = await this._createContext({
           instance : instance.instance_id,
           organization : instance.organization_id,

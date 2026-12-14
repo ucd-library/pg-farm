@@ -29,7 +29,7 @@ const dueJob = cron(config.passwordRotation.dueCron, async () => {
   dueRunning = true;
   try {
     let summary = await passwordRotation.rotateDue();
-    if( summary.rotated || summary.failed ) {
+    if( summary.rotated || summary.failed || summary.notReady ) {
       logger.info('Due password rotations', summary);
     }
   } catch(e) {

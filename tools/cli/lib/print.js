@@ -55,7 +55,8 @@ class Print {
     } else if( format === 'yaml' || !textPrint ) {
       this.yaml(payload);
     } else {
-      textPrint(payload);
+      // printers are passed as print.someReport, keep `this`
+      textPrint.call(this, payload);
     }
   }
 

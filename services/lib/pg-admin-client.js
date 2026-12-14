@@ -1435,7 +1435,7 @@ class PgFarmAdminClient {
    */
   async getPasswordRotationDue() {
     let resp = await client.query(`
-      SELECT i.instance_id, i.name, i.organization_id
+      SELECT i.instance_id, i.name, i.organization_id, i.hostname, i.port
       FROM ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION} r
       JOIN ${config.adminDb.tables.INSTANCE} i ON i.instance_id = r.instance_id
       WHERE r.due = true AND i.state = $1

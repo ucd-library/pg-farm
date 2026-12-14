@@ -89,7 +89,7 @@ describe('password sync and rotation', function () {
     assert.isBelow(status, 500, 'PostgREST should be able to log in after the rotation');
 
     const report = await pgfarmJson(['admin', 'password-rotation-report']);
-    const row = (report || []).find(r => r.organization === TEST_ORG && r.instance === TEST_INST);
+    const row = (report || []).find(r => r.organization === TEST_ORG && r.instance === `inst-${TEST_INST}`);
     assert.isOk(row?.rotatedAt, 'rotation should be recorded');
     assert.isNotOk(row.lastError);
   });

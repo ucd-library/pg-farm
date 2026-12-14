@@ -705,6 +705,10 @@ class Instance {
       throw new Error(`pg-helper for instance ${instance.name} rejected the request signature.  `+
         'Check the instance pod has the current pg-helper public key (restart the instance after changing keys).');
     }
+    if( resp.status === 404 ) {
+      throw new Error(`pg-helper for instance ${instance.name} does not support /users/apply.  `+
+        'The instance is running an older pg-helper, restart the instance.');
+    }
     if( !resp.ok ) {
       throw new Error(`pg-helper for instance ${instance.name} failed to apply users: ${resp.status} ${body.error || ''}`);
     }

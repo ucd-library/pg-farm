@@ -249,10 +249,22 @@ describe('instance user sync and password rotation', function () {
         {instance_id: 'i2', name: 'inst-2', organization_id: 'o'}
       ]);
       sinon.stub(passwordRotation, '_createContext').callsFake(async opts => opts.instance);
+      sinon.stub(utils, 'isAlive').resolves(true);
       let rotate = sinon.stub(passwordRotation, 'rotate').callsFake(async id => { if( id === 'i1' ) throw new Error('x'); });
       let summary = await passwordRotation.rotateDue();
       assert.deepEqual(rotate.getCalls().map(c => c.args[0]), ['i1', 'i2']);
-      assert.deepEqual(summary, {rotated: 1, failed: 1});
+      assert.deepEqual(summary, {rotated: 1, failed: 1, notReady: 0});
+    });
+
+    it('rotateDue leaves instances that are not accepting connections yet for the next sweep', async function () {
+      sinon.stub(client, 'getPasswordRotationDue').resolves([
+        {instance_id: 'i1', name: 'inst-1', organization_id: 'o', hostname: 'inst-1', port: 5432}
+      ]);
+      sinon.stub(utils, 'isAlive').resolves(false);
+      let rotate = sinon.stub(passwordRotation, 'rotate').resolves();
+      let summary = await passwordRotation.rotateDue();
+      assert.isFalse(rotate.called);
+      assert.deepEqual(summary, {rotated: 0, failed: 0, notReady: 1});
     });
   });
 
