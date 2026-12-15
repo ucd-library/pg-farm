@@ -123,9 +123,12 @@ pgfarm admin password-rotation-report    # last rotation, due flag and last erro
    openssl genpkey -algorithm ed25519 -out private.pem
    openssl pkey -in private.pem -pubout
    ```
-2. Create the k8s secret: `./create-secrets.sh <env>` creates `pg-helper-signing`,
-   which the admin deployment mounts at `/etc/pgfarm/pg-helper-signing/private.pem`
-   (`PG_HELPER_SIGNING_KEY_FILE`).
+2. Create the k8s secret. `pg-helper-signing` is defined in the `secrets` section of
+   `.cork-kube-config` in pg-farm-deployment. It is deployed with the rest of the secrets by
+   `cork-kube up <env>` or `cork-kube secrets deploy <env>`, or on its own with
+   `cork-kube secrets deploy <env> -s pg-helper-signing`. The admin deployment mounts it at
+   `/etc/pgfarm/pg-helper-signing/private.pem` (`PG_HELPER_SIGNING_KEY_FILE`). The mount
+   is required, so admin won't start until the secret exists.
 3. Deploy the env, admin, gateway and the NetworkPolicy, then restart each instance
    (`pgfarm instance restart`, or stop and start it). `apply()` recreates the
    StatefulSet with `PG_HELPER_PUBLIC_KEYS`, and the new sidecar no longer mounts
@@ -138,7 +141,8 @@ pgfarm admin password-rotation-report    # last rotation, due flag and last erro
 1. Add a new version with `./create-pg-helper-signing-key.sh --force`.
 2. Set `PG_HELPER_PUBLIC_KEYS` in `config.env` to the old **and** new keys,
    comma separated.
-3. Run `create-secrets.sh`, restart admin and the gateway, then restart the instances.
+3. Run `cork-kube secrets deploy <env> -s pg-helper-signing`, restart admin and the gateway,
+   then restart the instances.
 4. Remove the old public key.
 
 ## Not covered yet

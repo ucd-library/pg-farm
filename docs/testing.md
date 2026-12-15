@@ -76,7 +76,7 @@ instance and database created by earlier ones.
 | `07-database-features.test.js` | `restart-api`, `update-api-cache`, `expose-table`, `init` |
 | `08-public-user.test.js` | `instance public-user` status/enable/disable |
 | `09-backup.test.js` | `backup-status`, `backup-location`, `backup-location --test` (no saved location, unreadable bucket); with `E2E_BACKUP=true` a real backup and a real restore verified against known data; with `E2E_ARCHIVE=true` also archive and restore from archive |
-| `10-password-sync.test.js` | `sync-users` completes in seconds; `sync-users --rotate-passwords`, after which the admin API still connects and PostgREST answers; `admin password-rotation-report`; an unsigned request to the pg-helper from inside the instance pod gets a 401; with `E2E_OTHER_INSTANCE_HOST`, another instance's port 3000 is unreachable but 5432 is not. Needs the pg-helper signing key deployed and the instance restarted since |
+| `10-password-sync.test.js` | `sync-users` completes in seconds; `sync-users --rotate-passwords`, after which the admin API still connects and PostgREST answers; `admin password-rotation-report`; an unsigned request to the pg-helper from inside the instance pod gets a 401; another instance's port 3000 is unreachable but 5432 is not (uses `E2E_OTHER_INSTANCE_HOST`, or creates its own `e2e-net-inst` and stops it afterwards). Needs the pg-helper signing key deployed and the instance restarted since |
 
 Test resources use fixed names prefixed with `e2e-` (`e2e-org`, `e2e-inst`,
 `e2e-db`). `resetE2EData()` in `helpers/db.js` deletes `e2e-%` rows directly from
@@ -88,6 +88,14 @@ reachable.
 Requires the **dev cluster to be on** and the code you want to test **built and
 deployed to dev** (see the pg-farm-deployment repo). The tests run against what is
 deployed, not your working tree.
+
+If the dev stack was recreated, two more steps are needed first:
+- Make sure the k8s secrets exist. `cork-kube up dev` deploys them, or run
+  `cork-kube secrets deploy dev` from pg-farm-deployment. Without `pg-helper-signing`,
+  admin won't start, and before that mount was required, every `sync-users` failed with
+  "signing key not configured".
+- Run `pgfarm auth login` again. A fresh admin database no longer has your CLI token,
+  so every API call returns 403 until you do.
 
 1. Point kubectl at dev. The hooks refuse to run unless the current context is
    the `pgfarm-dev` cluster, so prod cannot be hit by accident.
@@ -185,7 +193,7 @@ affect other instances on the cluster.
 | `E2E_ADMIN_DB_NAME` | `postgres` | `postgres` | Admin DB name |
 | `PGFARM_CONF_FILE` | `~/.pg-farm.json` | `~/.pg-farm.json` | CLI config with the login token |
 | `E2E_BACKUP` | unset | unset | See opt-in flags |
-| `E2E_OTHER_INSTANCE_HOST` | unset | unset | Service hostname of another instance (ex: `inst-test-test`) for the `10-password-sync` NetworkPolicy checks |
+| `E2E_OTHER_INSTANCE_HOST` | unset | unset | Service hostname of another instance (ex: `inst-test-test`) for the `10-password-sync` NetworkPolicy checks. When unset, the suite creates `e2e-org/e2e-net-inst` |
 | `PGFARM_E2E_TEST_ADMIN_SLEEP` | unset | unset | See opt-in flags |
 
 ## Backup testing

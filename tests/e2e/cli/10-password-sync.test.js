@@ -14,7 +14,11 @@ const REST_DEPLOYMENT = `rest-${TEST_ORG}-${TEST_DB}`;
 
 // optional: the service hostname of another instance, used to check the NetworkPolicy keeps
 // instance pods from reaching each other's pg-helper (port 3000).  ex: inst-test-test
+// When unset, the suite creates and uses its own second instance (e2e-net-inst).
 const OTHER_INSTANCE_HOST = process.env.E2E_OTHER_INSTANCE_HOST || '';
+const NET_INST      = 'e2e-net-inst';
+const NET_INST_PATH = `${TEST_ORG}/${NET_INST}`;
+const NET_HOSTNAME  = `inst-${TEST_ORG}-${NET_INST}`;
 
 /**
  * @function httpFromInstancePod
@@ -101,20 +105,55 @@ describe('password sync and rotation', function () {
     assert.match(out, /^STATUS HTTP\/1\.\d 401/, out);
   });
 
-  it('instance pods cannot reach another instance pg-helper', function () {
-    if (!OTHER_INSTANCE_HOST) this.skip();
-    this.timeout(60000);
-    const out = httpFromInstancePod(OTHER_INSTANCE_HOST, 3000, '{}');
-    assert.match(out, /^CONNECT_FAILED/, out);
-  });
+  describe('instance network isolation', function () {
 
-  it('instance pods can still reach another instance on 5432 (fdw links)', function () {
-    if (!OTHER_INSTANCE_HOST) this.skip();
-    this.timeout(60000);
-    const script = `use IO::Socket::INET; my $s = IO::Socket::INET->new(PeerAddr => $ARGV[0], PeerPort => 5432, Timeout => 5); print $s ? "OK\\n" : "CONNECT_FAILED $@\\n";`;
-    const r = spawnSync('kubectl', ['exec', '-n', E2E_NAMESPACE, `${HOSTNAME}-0`, '-c', 'postgres', '--', 'perl', '-e', script, OTHER_INSTANCE_HOST],
-      { encoding: 'utf-8', timeout: 30000 });
-    assert.equal((r.stdout || '').trim(), 'OK', r.stderr);
+    // the second instance to probe; E2E_OTHER_INSTANCE_HOST or the self-provisioned e2e-net-inst
+    let otherHost = OTHER_INSTANCE_HOST;
+    let startedNetInst = false;
+
+    before(async function () {
+      if (otherHost) return;
+      this.timeout(240000);
+
+      const existing = await apiGet(`/api/instance/${NET_INST_PATH}`, { allowNotFound: true });
+      if (!existing) {
+        await pgfarm(['instance', 'create', '--name', NET_INST, '--organization', TEST_ORG]);
+      }
+
+      const inst = await apiGet(`/api/instance/${NET_INST_PATH}`);
+      if (inst.state !== 'RUN') {
+        await pgfarm(['instance', 'start', NET_INST_PATH], { timeout: 120000 });
+      }
+      startedNetInst = true;
+      await waitForPodReady(NET_HOSTNAME, { timeoutMs: 180000 });
+      otherHost = NET_HOSTNAME;
+    });
+
+    after(async function () {
+      if (!startedNetInst) return;
+      this.timeout(120000);
+      // best effort, the next run's resetE2EData() removes any leftover resources
+      try {
+        await pgfarm(['instance', 'stop', NET_INST_PATH], { timeout: 60000 });
+      } catch (e) {
+        console.warn(`Unable to stop ${NET_INST_PATH}: ${e.message}`);
+      }
+    });
+
+    it('instance pods cannot reach another instance pg-helper', function () {
+      this.timeout(60000);
+      const out = httpFromInstancePod(otherHost, 3000, '{}');
+      assert.match(out, /^CONNECT_FAILED/, out);
+    });
+
+    it('instance pods can still reach another instance on 5432 (fdw links)', function () {
+      this.timeout(60000);
+      const script = `use IO::Socket::INET; my $s = IO::Socket::INET->new(PeerAddr => $ARGV[0], PeerPort => 5432, Timeout => 5); print $s ? "OK\\n" : "CONNECT_FAILED $@\\n";`;
+      const r = spawnSync('kubectl', ['exec', '-n', E2E_NAMESPACE, `${HOSTNAME}-0`, '-c', 'postgres', '--', 'perl', '-e', script, otherHost],
+        { encoding: 'utf-8', timeout: 30000 });
+      assert.equal((r.stdout || '').trim(), 'OK', r.stderr);
+    });
+
   });
 
 });
