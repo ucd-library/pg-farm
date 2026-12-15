@@ -159,10 +159,47 @@ const config = {
   },
 
   backup : {
-    cron : env.BACKUP_CRON || '0 0 * * *',
+    // monthly, 1am on the first of the month
+    cron : env.BACKUP_CRON || '0 1 1 * *',
+    // default pgfarm owned bucket
     bucket : env.BACKUP_BUCKET || 'app-database-backups',
-    autoBackupEnabled : env.AUTO_BACKUP_ENABLED === 'true', // mostly used by admin database
-    autoBackupName : env.AUTO_BACKUP_NAME || 'pgfarm-admin-db',
+    // custom buckets must be in this GCS location (no ingress/egress cost)
+    region : (env.BACKUP_REGION || 'us-central1').toUpperCase(),
+    // instances larger than this are skipped unless a custom bucket is set
+    maxSizeGb : parseInt(env.BACKUP_MAX_SIZE_GB || 50),
+    // number of monthly backups kept in the default bucket
+    retentionMonths : parseInt(env.BACKUP_RETENTION_MONTHS || 3),
+    // number of instances backed up at the same time by the monthly cron
+    concurrency : parseInt(env.BACKUP_CONCURRENCY || 2),
+    // instance admins can run on demand backups once per this many hours
+    userRateLimitHours : parseInt(env.BACKUP_USER_RATE_LIMIT_HOURS || 24),
+    // max time a backup/restore job can run
+    jobTimeoutHours : parseInt(env.BACKUP_JOB_TIMEOUT_HOURS || 12),
+    // poll interval for job status
+    jobPollInterval : parseInt(env.BACKUP_JOB_POLL_INTERVAL || 15000),
+    // google service account the backup jobs run as.  Users grant this account access to custom buckets
+    serviceAccount : env.BACKUP_SERVICE_ACCOUNT || 'pgfarm-backup@'+(env.GC_PROJECT_ID || 'pgfarm-419213')+'.iam.gserviceaccount.com',
+    // k8s service account bound to the backup google service account via workload identity
+    ksa : env.BACKUP_KSA || 'pgfarm-backup-ksa',
+    // admin service gcloud commands that validate custom buckets impersonate the backup service account
+    impersonate : env.BACKUP_IMPERSONATE ? env.BACKUP_IMPERSONATE === 'true' : true,
+    // storage class for the throw away job disk.  empty uses the cluster default
+    storageClass : env.BACKUP_STORAGE_CLASS || '',
+    // throw away disk size = (db size * diskSizeFactor) + diskHeadroomGb, minimum diskMinGb
+    diskSizeFactor : parseFloat(env.BACKUP_DISK_SIZE_FACTOR || 1.1),
+    diskHeadroomGb : parseInt(env.BACKUP_DISK_HEADROOM_GB || 5),
+    diskMinGb : parseInt(env.BACKUP_DISK_MIN_GB || 10),
+  },
+
+  // weekly rotation of instance user passwords.  See models/password-rotation.js
+  passwordRotation : {
+    enabled : env.PASSWORD_ROTATION_ENABLED ? env.PASSWORD_ROTATION_ENABLED === 'true' : true,
+    // weekly, 3am Sunday (America/Los_Angeles)
+    cron : env.PASSWORD_ROTATION_CRON || '0 3 * * 0',
+    // instances asleep during the weekly rotation are rotated by this sweep once running again
+    dueCron : env.PASSWORD_ROTATION_DUE_CRON || '*/10 * * * *',
+    // number of instances rotated at the same time
+    concurrency : parseInt(env.PASSWORD_ROTATION_CONCURRENCY || 2)
   },
 
   // Keycloak configuration
@@ -220,7 +257,10 @@ const config = {
       get USER_TOKEN() { return config.adminDb.schema+'.user_token' },
       get INSTANCE_USER() { return config.adminDb.schema+'.instance_user' },
       get INSTANCE_CONFIG() { return config.adminDb.schema+'.k8s_config_property' },
-      get SERVICE_ACCOUNT() { return config.adminDb.schema+'.service_account' }
+      get SERVICE_ACCOUNT() { return config.adminDb.schema+'.service_account' },
+      get INSTANCE_BACKUP() { return config.adminDb.schema+'.instance_backup' },
+      get INSTANCE_BACKUP_CONFIG() { return config.adminDb.schema+'.instance_backup_config' },
+      get INSTANCE_PASSWORD_ROTATION() { return config.adminDb.schema+'.instance_password_rotation' }
     },
     views : {
       get INSTANCE() { return config.adminDb.schema+'.instance_view' },
@@ -244,7 +284,6 @@ const config = {
       username : env.PG_INSTANCE_PUBLIC_ROLE || 'pgfarm-public',
       password : env.PG_INSTANCE_PUBLIC_PASSWORD || 'go-aggies',
     },
-    // this should be a couple hours after the backup cron
     shutdownCron : env.PG_INSTANCE_SHUTDOWN_CRON || '0 */1 * * *',
     states : {
       CREATING : 'CREATING',
@@ -274,7 +313,19 @@ const config = {
 
   pgHelper : {
     image : BASE_IMAGE,
-    port : env.PG_HELPER_PORT || 3000
+    port : env.PG_HELPER_PORT || 3000,
+    // requests from the admin service to the pg-helper sidecar are signed with an ed25519 key.
+    // The admin service has the private key, instance pods only get the public key(s).
+    signing : {
+      // private key PEM, or a file containing it (k8s secret mount).  Admin service only.
+      privateKey : env.PG_HELPER_SIGNING_KEY || '',
+      privateKeyFile : env.PG_HELPER_SIGNING_KEY_FILE || '/etc/pgfarm/pg-helper-signing/private.pem',
+      // public key PEM(s) accepted by the sidecar.  Multiple keys allow key rotation.  When
+      // empty, the admin service derives the public key from the private key.
+      publicKeys : env.PG_HELPER_PUBLIC_KEYS || '',
+      // max clock skew allowed for signed requests
+      maxSkewMs : parseInt(env.PG_HELPER_SIGNING_MAX_SKEW_MS || 60000)
+    }
   },
 
   // Proxy configuration

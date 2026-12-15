@@ -5,6 +5,8 @@ import kubectl from '../lib/kubectl.js';
 import logger from '../lib/logger.js';
 import modelUtils from './utils.js';
 import remoteExec from '../lib/pg-helper-remote-exec.js';
+import pgHelperAuth from '../lib/pg-helper-auth.js';
+import utils from '../lib/utils.js';
 import { getContext } from '../lib/context.js';
 import { getInstanceState, getType } from '../lib/instance-resources.js';
 
@@ -14,6 +16,12 @@ class Instance {
   constructor() {
     this.STATES = config.pgInstance.states;
     this.AVAILABLE_STATES = config.pgInstance.availableStates;
+
+    // instance user types whose passwords are applied by syncUsers()
+    this.SYNC_USER_TYPES = ['ADMIN', 'USER', 'PUBLIC', 'PGREST', 'SERVICE_ACCOUNT'];
+
+    // instance_id -> true while a user sync is running
+    this.syncing = {};
   }
 
   /**
@@ -41,13 +49,21 @@ class Instance {
       throw new Error('Instance hostname or port not found in context');
     }
 
-    return {
+    let con = {
       host : instance.hostname,
       port : instance.port,
       user : config.pgInstance.adminRole,
       database : 'postgres',
       password : pgUser.password || config.pgInstance.adminInitPassword
     };
+
+    // during a password sync/rotation the instance may already have the pending password.
+    // non enumerable so it is never passed to the pg client.
+    if( pgUser.pending_password ) {
+      Object.defineProperty(con, 'fallbackPassword', {value: pgUser.pending_password, enumerable: false});
+    }
+
+    return con;
   }
 
   /**
@@ -392,7 +408,17 @@ class Instance {
     container.env.push({
       name : 'APP_URL',
       value : config.appUrl
-    })
+    });
+    // the sidecar only accepts requests signed by the admin service.  Without a key the instance
+    // still starts, but user syncs fail until the key is configured and the instance restarted.
+    try {
+      container.env.push({
+        name : 'PG_HELPER_PUBLIC_KEYS',
+        value : pgHelperAuth.getPublicKeysPem()
+      });
+    } catch(e) {
+      logger.error('pg-helper public key not available, user syncs will fail for this instance', e.message, ctx.logSignal);
+    }
 
     spec.volumeClaimTemplates[0].metadata.name = hostname+'-ps';
 
@@ -553,103 +579,141 @@ class Instance {
     return pgResult;
   }
 
-  async remoteSyncUsers(ctx, updatePassword, hardReset=false) {
-    logger.info('Remote sync users', logger.objToString({updatePassword, hardReset}),ctx.logSignal, );
-
+  /**
+   * @method syncUsers
+   * @description Apply the instance users' passwords (from the admin database) to the instance.
+   * Optionally generates new passwords first (rotation).
+   *
+   * The passwords are sent in one signed request to the instance's pg-helper sidecar, which
+   * applies all of them in a single transaction over the postgres unix socket.  This works even
+   * if the stored postgres password no longer matches the instance (ex: after a restore).
+   *
+   * Order: new passwords are written to instance_user.pending_password, applied to the instance,
+   * then promoted to instance_user.password.  If the apply fails the pending passwords are kept
+   * and applied by the next sync.
+   *
+   * PostgREST reads the authenticator password at start, so it is restarted when that password
+   * changes (or when opts.restartPgRest is true).
+   *
+   * @param {String|Object} ctx context object or id
+   * @param {Object} opts
+   * @param {Boolean} opts.rotate generate new passwords for every user except the public user
+   * @param {Boolean} opts.restartPgRest true always restarts PostgREST, false never does.  Default
+   * restarts when the authenticator password changed.
+   * @param {Number} opts.attempts attempts to reach the pg-helper sidecar.  Default 5
+   *
+   * @returns {Promise<Object>} {instance, rotated, users: [{username, action}], pgRestRestarted}
+   */
+  async syncUsers(ctx, opts={}) {
+    ctx = getContext(ctx);
     let instance = ctx.instance;
-    if( instance.state !== 'RUN' ) {
-      throw new Error('Instance must be RUN state to sync users: '+instance.name);
+    let iid = instance.instance_id;
+
+    if( this.syncing[iid] ) {
+      throw new Error('A user sync is already running for instance '+instance.name);
     }
+    this.syncing[iid] = true;
 
-    logger.info(`Rpc request to resync users for instance`, instance.hostname, ctx.logSignal);
+    try {
+      logger.info('Syncing instance users', logger.objToString({rotate: !!opts.rotate}), ctx.logSignal);
 
+      let users = (await client.getInstanceUsers(iid, ['u.username', 'iu.type', 'iu.password', 'iu.pending_password']))
+        .filter(u => this.SYNC_USER_TYPES.includes(u.type));
 
-    let users = await client.getInstanceUsers(instance.instance_id);
-    let data = [];
-    for( let user of users ) {
-      if( !['ADMIN', 'PUBLIC', 'USER', 'PGREST'].includes(user.type) ) {
-        logger.warn(`Skipping user ${user.username} of type ${user.type}`, ctx.logSignal);
-        continue;
-      }
-      if( user.type === 'PGREST' && (updatePassword == false && hardReset == false) ) {
-        logger.warn(`Skipping user ${user.username} of type ${user.type}, no hard reset`, ctx.logSignal);
-        continue;
-      }
+      let desired = users.map(u => {
+        let password = u.pending_password || u.password;
+        if( u.type === 'PUBLIC' ) {
+          password = config.pgInstance.publicRole.password;
+        } else if( opts.rotate ) {
+          password = utils.generatePassword();
+        }
+        return {username: u.username, type: u.type, password, changed: password !== u.password};
+      });
+      let changed = desired.filter(u => u.changed);
 
-      let password = updatePassword ? null : user.password;
-      if( user.type === 'PUBLIC' ) {
-        password = config.pgInstance.publicRole.password;
-      }
+      await client.setInstanceUserPendingPasswords(iid, changed);
 
-      password = await this.models.user.resetPassword(
-        ctx, 
-        user.username, 
-        password, 
-        false
+      let results = await this._applyUsers(instance,
+        desired.map(u => ({username: u.username, type: u.type, password: u.password})),
+        {attempts: opts.attempts}
       );
 
-      let resp = await remoteExec(instance.hostname, '/sync-user', {
-        method : 'POST',
-        headers : {
-          'Content-Type' : 'application/json'
-        },
-        body : JSON.stringify({
-          username : user.username,
-          password
-        })
-      });
-
-      let body = await resp.text();
-      data.push({
-        username : user.username,
-        response : {
-          status : resp.status,
-          body
-        }
-      });
-
-      if( resp.status > 299 ) {
-        logger.error(`Error syncing user ${user.username} to instance ${instance.hostname}`, resp.status, body, ctx.logSignal);
-        return data;
+      if( changed.length ) {
+        await client.promoteInstanceUserPendingPasswords(iid, changed.map(u => u.username));
       }
 
-      if( updatePassword && hardReset && user.type === 'PGREST' ) {
+      let authenticatorChanged = changed.some(u => u.type === 'PGREST');
+      let restart = opts.restartPgRest !== undefined ? opts.restartPgRest : authenticatorChanged;
+      if( restart ) {
         let dbs = await client.getInstanceDatabases(ctx);
         for( let db of dbs ) {
           let dbCtx = ctx.clone();
           await dbCtx.update({database: db.name});
-
           await this.models.pgRest.restart(dbCtx);
         }
       }
 
-      logger.info(`Synced user ${user.username} to instance ${instance.hostname}`, resp.status, ctx.logSignal);
-    }
+      logger.info('Synced instance users', logger.objToString({users: results.length, changed: changed.length, pgRestRestarted: restart}), ctx.logSignal);
 
-    return data;
+      return {
+        instance : instance.name,
+        rotated : !!opts.rotate,
+        users : results,
+        pgRestRestarted : restart
+      };
+    } finally {
+      delete this.syncing[iid];
+    }
   }
 
   /**
-   * @method syncUser 
-   * @description Sync a user to the instance.  This will create the user
-   * in the instance's postgres database and grant the user access to the
-   * instance's database. If the user already exists, the password will be
-   * updated.  This should be run by the PG Helper container on the instance.
-   * 
-   * @param {String|Object} ctx context object or id
-   * @param {Object} user 
+   * @method _applyUsers
+   * @description send the users to the instance's pg-helper sidecar.  Retries when the sidecar
+   * can't be reached (ex: the pod just started).
+   *
+   * @param {Object} instance instance object
+   * @param {Array} users [{username, type, password}]
+   * @param {Object} opts
+   * @param {Number} opts.attempts default 5
+   * @param {Number} opts.retryDelay ms between attempts.  Default 2000
+   *
+   * @returns {Promise<Array>} [{username, action}]
    */
-  async syncUser(ctx, user) {
-    // this establishes a socket connection to the instance 'postgres' database
-    let con = await this.models.database.getConnection(ctx, {database: 'postgres', useSocket: true});
+  async _applyUsers(instance, users, opts={}) {
+    let attempts = opts.attempts || 5;
+    let resp;
 
-    logger.info('Syncing user', user.username);
-    await pgInstClient.createOrUpdatePgUser(con, user)
-
-    // grant the users role to the authenticator user
-    if( user.username !== config.pgInstance.adminRole && user.username !== config.pgRest.authenticator.username ) {
-      await this.models.pgRest.grantUserAccess(ctx, user.username, con);
+    for( let i = 1; i <= attempts; i++ ) {
+      try {
+        resp = await remoteExec(instance, '/users/apply', {body: {users}});
+        break;
+      } catch(e) {
+        if( i === attempts ) {
+          throw new Error(`Unable to reach the pg-helper for instance ${instance.name}: ${e.message}`);
+        }
+        logger.warn(`pg-helper for instance ${instance.name} not reachable, attempt ${i}`, e.message);
+        await utils.sleep(opts.retryDelay !== undefined ? opts.retryDelay : 2000);
+      }
     }
+
+    let body = {};
+    try {
+      body = await resp.json();
+    } catch(e) {}
+
+    if( resp.status === 401 ) {
+      throw new Error(`pg-helper for instance ${instance.name} rejected the request signature.  `+
+        'Check the instance pod has the current pg-helper public key (restart the instance after changing keys).');
+    }
+    if( resp.status === 404 ) {
+      throw new Error(`pg-helper for instance ${instance.name} does not support /users/apply.  `+
+        'The instance is running an older pg-helper, restart the instance.');
+    }
+    if( !resp.ok ) {
+      throw new Error(`pg-helper for instance ${instance.name} failed to apply users: ${resp.status} ${body.error || ''}`);
+    }
+
+    return body.users || [];
   }
 
   /**

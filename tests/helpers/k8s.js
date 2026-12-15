@@ -309,3 +309,46 @@ export async function statefulSetExists(hostname) {
     return false;
   }
 }
+
+/**
+ * @function getBackupJobResources
+ * @description List backup/restore k8s jobs and secrets left for an instance.  Backup jobs,
+ * their pods, ephemeral disks and password secrets should all be deleted when a backup
+ * completes, so this should be empty after a backup.
+ *
+ * @param {string} hostname instance hostname (pgfarm-instance label)
+ * @returns {Promise<Array<string>>} resource names, ex: job.batch/backup-<id>
+ */
+export async function getBackupJobResources(hostname) {
+  const { stdout } = await exec(
+    `kubectl get jobs,secrets,pvc -l pgfarm-type=backup-job,pgfarm-instance=${hostname} -n ${E2E_NAMESPACE} -o name`,
+    { env: NO_PROMPT_ENV }
+  );
+  return stdout.split('\n').map(l => l.trim()).filter(l => l);
+}
+
+/**
+ * @function waitForDeploymentAvailable
+ * @description wait until a deployment (ex: an instance database's PostgREST,
+ * rest-<org>-<db>) reports an available replica
+ *
+ * @param {string} name deployment name
+ * @param {Object} opts
+ * @param {number} opts.timeoutMs max wait.  Default 120000
+ * @returns {Promise<boolean>} true if available before the timeout
+ */
+export async function waitForDeploymentAvailable(name, opts = {}) {
+  const timeoutMs = opts.timeoutMs || 120000;
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const { stdout } = await exec(
+        `kubectl get deployment ${name} -n ${E2E_NAMESPACE} -o jsonpath='{.status.availableReplicas}'`,
+        { env: NO_PROMPT_ENV }
+      );
+      if (parseInt(stdout.trim() || '0') > 0) return true;
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 3000));
+  }
+  return false;
+}

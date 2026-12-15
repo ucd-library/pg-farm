@@ -54,6 +54,13 @@ async function setup(app) {
           username: config.pgInstance.publicRole.username, 
           password: config.pgInstance.publicRole.password
         },
+        backup : {
+          serviceAccount: config.backup.serviceAccount,
+          region: config.backup.region,
+          maxSizeGb: config.backup.maxSizeGb,
+          retentionMonths: config.backup.retentionMonths,
+          userRateLimitHours: config.backup.userRateLimitHours
+        },
         swaggerUi : {
           basePath: config.swaggerUi.basePath,
           testingDomain: config.swaggerUi.testingDomain

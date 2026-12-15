@@ -40,6 +40,51 @@ class AdminModel extends BaseModel {
   }
 
   /**
+   * @method backupReport
+   * @description Get a report of all instances with backup location, last backup
+   * attempt and last successful backup
+   *
+   * @returns {Promise<Object>}
+   */
+  backupReport() {
+    this.store.data.actions.purge();
+    return this.service.backupReport();
+  }
+
+  /**
+   * @method runBackups
+   * @description Start the monthly backup of all instances now
+   *
+   * @returns {Promise<Object>}
+   */
+  runBackups() {
+    this.store.data.actions.purge();
+    return this.service.runBackups();
+  }
+
+  /**
+   * @method passwordRotationReport
+   * @description Get the password rotation status for all instances
+   *
+   * @returns {Promise<Object>}
+   */
+  passwordRotationReport() {
+    this.store.data.actions.purge();
+    return this.service.passwordRotationReport();
+  }
+
+  /**
+   * @method rotatePasswords
+   * @description Start the weekly password rotation of all instances now
+   *
+   * @returns {Promise<Object>}
+   */
+  rotatePasswords() {
+    this.store.data.actions.purge();
+    return this.service.rotatePasswords();
+  }
+
+  /**
    * @description Fetches the UCD IAM profile for the user and stores it in the admin database
    * @param {String} user - kerberos username
    * @returns

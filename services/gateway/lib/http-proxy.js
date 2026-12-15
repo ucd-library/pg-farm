@@ -95,6 +95,10 @@ async function middleware(req, res) {
     if( ctx.instance.state === 'ARCHIVE' ) {
       res.status(503).send('Database is archived.  Please reachout to PG Farm support for assistance.');
       return;
+    } else if( ctx.instance.state === 'RESTORING' || ctx.instance.state === 'ARCHIVING' ) {
+      // do not start the instance (and set it to RUN) while a restore or archive is in progress
+      res.status(503).send('Database is currently being '+(ctx.instance.state === 'RESTORING' ? 'restored' : 'archived')+'.  Please try again later.');
+      return;
     } else if( ctx.instance.state !== 'RUN' ) {
       try {
         let startResp = await admin.startInstance(ctx);

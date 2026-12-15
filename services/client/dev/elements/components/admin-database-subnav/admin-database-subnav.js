@@ -60,6 +60,7 @@ export default class AdminDatabaseSubnav extends Mixin(LitElement)
       {label: 'Schemas', icon: 'fa.solid.diagram-project', href: `${adminUrl}/schemas`},
       {label: 'Users', icon: 'fa.solid.user', href: `${adminUrl}/users${schema}`},
       {label: 'Tables', icon: 'fa.solid.table', href: `${adminUrl}/tables${schema}`},
+      {label: 'Backups', icon: 'fa.solid.box-archive', href: `${adminUrl}/backups`},
     ];
 
     if( this.dbSettingFiltered ) {

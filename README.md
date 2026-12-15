@@ -204,8 +204,19 @@ are built and distributed via GitHub Actions.
 **Health Probe** is a lightweight service that monitors PostgreSQL instance
 availability and reports status back to the platform.
 
-**PG Helper** is a background daemon that handles scheduled tasks including
-automated database backups to Google Cloud Storage.
+**PG Helper** is a sidecar in each instance pod that handles instance level tasks
+such as user sync and database links.
+
+### Backups
+
+The administration service takes monthly backups of every instance up to 50GB
+(any size when the instance has a custom `gs://` backup location). Each backup or
+restore runs as a throw away Kubernetes Job with an ephemeral disk sized to the
+instance: `pg_dump`/`pg_restore` run in the instance's own Postgres image and the
+dump files are copied to/from Google Cloud Storage as the dedicated
+`pgfarm-backup` service account. Sleeping instances are woken for the backup and
+put back to sleep. See `services/models/backup.js`, `services/backup-job/` and
+the user documentation at `/docs/database-backups`.
 
 ## Scale-to-Zero
 
@@ -261,6 +272,11 @@ Users never set or manage PostgreSQL-level passwords directly.
 | Container orchestration | Kubernetes (GKE) + Kustomize |
 | CI/CD | Google Cloud Build, GitHub Actions |
 | Backups | Google Cloud Storage |
+
+## Testing
+
+See [docs/testing.md](./docs/testing.md) for running the unit, integration, api,
+gateway and e2e suites, including which require the dev cluster.
 
 ## Deployment
 

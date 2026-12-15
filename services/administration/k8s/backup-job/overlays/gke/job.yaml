@@ -1,0 +1,11 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pgfarm-backup-job
+spec:
+  template:
+    spec:
+      # bound to the pgfarm backup google service account via workload identity
+      serviceAccountName: pgfarm-backup-ksa
+      nodeSelector:
+        intendedfor: instance-pool

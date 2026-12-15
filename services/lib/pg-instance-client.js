@@ -45,6 +45,16 @@ class PGInstance {
         return client;
       } catch(e) {
         error = e;
+
+        // during a password sync/rotation the instance may already have the pending password,
+        // see instance.getConnection()
+        if( e.code === '28P01' && opts.fallbackPassword && opts.password !== opts.fallbackPassword ) {
+          logger.info('Password rejected, retrying with the pending password', opts.host);
+          opts = {...opts, password: opts.fallbackPassword};
+          i--;
+          continue;
+        }
+
         logger.warn('Error connecting to database, attempt='+i, opts.host, e);
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }

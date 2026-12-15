@@ -116,7 +116,7 @@ These CLI commands define what must have test coverage.
 - [x] `integration/instance.test.js` — 29/29 passing
 - [x] `integration/database.test.js` — 16/16 passing
 - [x] `integration/user.test.js` — 14/14 passing
-- [ ] `integration/backup.test.js` — skipped (requires GCS / fake-gcs-server)
+- [x] `integration/backup.test.js` — backup record/config admin db CRUD (GCS covered by `unit/backup-job-runner.test.js` with a fake gcloud)
 - [x] `integration/admin.test.js` — 7/7 passing (sleepInstances omitted: calls kubectl unconditionally)
 
 ### Phase 4 — API Tests [x]
@@ -140,7 +140,7 @@ These CLI commands define what must have test coverage.
 - [ ] `helpers/k8s.js` — namespace setup, manifest apply
 - [ ] `e2e/lifecycle.test.js` — create org → instance → db → connect → sleep → wake
 - [ ] `e2e/access.test.js` — grant/revoke, verify real pg connection works/fails
-- [ ] `e2e/backup.test.js` — backup → archive → restore (fake-gcs-server)
+- [ ] `e2e/cli/09-backup.test.js` — backup status/location; full backup run with E2E_BACKUP=true (archive/restore still manual)
 - [ ] `e2e/api-exposure.test.js` — expose table → PostgREST endpoint responds
 
 ## Notes
