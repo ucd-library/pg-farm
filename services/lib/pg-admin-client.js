@@ -714,6 +714,101 @@ class PgFarmAdminClient {
     );
   }
 
+  /**
+   * @method isPublicUserEnabled
+   * @description Check if the public user is enabled for an instance.  The public user is
+   * enabled if, and only if, an instance_user row of type PUBLIC exists for the instance.
+   *
+   * @param {String} instanceId instance id
+   *
+   * @returns {Promise<Boolean>}
+   */
+  async isPublicUserEnabled(instanceId) {
+    let resp = await client.query(`
+      SELECT EXISTS(
+        SELECT 1 FROM ${config.adminDb.tables.INSTANCE_USER}
+        WHERE instance_id = $1 AND type = 'PUBLIC'
+      ) AS enabled`,
+      [instanceId]
+    );
+    return resp.rows[0]?.enabled === true;
+  }
+
+  /**
+   * @method getPublicLoginActivity
+   * @description Get public user SQL login activity (via the gateway) for an instance.
+   * Note: anonymous PostgREST API traffic is not recorded here.
+   *
+   * @param {String} instanceId instance id
+   *
+   * @returns {Promise<Object>} {lastLogin, count30d}
+   */
+  async getPublicLoginActivity(instanceId) {
+    let resp = await client.query(`
+      SELECT
+        max(c.opened_at) AS last_login,
+        (count(*) FILTER (WHERE c.opened_at > now() - interval '30 days'))::int AS count_30d
+      FROM ${this.schema}.connection c
+      JOIN ${config.adminDb.tables.DATABASE} d ON d.database_id = c.database_id
+      JOIN ${config.adminDb.tables.USER} u ON u.user_id = c.user_id
+      WHERE d.instance_id = $1 AND u.username = $2`,
+      [instanceId, config.pgInstance.publicRole.username]
+    );
+    let row = resp.rows[0] || {};
+    return {
+      lastLogin : row.last_login || null,
+      count30d : row.count_30d || 0
+    };
+  }
+
+  /**
+   * @method getPublicUserReport
+   * @description Get a report of all instances, whether the public user is enabled
+   * and public user SQL login activity (via the gateway).
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getPublicUserReport() {
+    let resp = await client.query(`
+      WITH pub AS (
+        SELECT iu.instance_id FROM ${config.adminDb.tables.INSTANCE_USER} iu
+        WHERE iu.type = 'PUBLIC'
+      ),
+      logins AS (
+        SELECT d.instance_id,
+          max(c.opened_at) AS last_login,
+          (count(*) FILTER (WHERE c.opened_at > now() - interval '30 days'))::int AS count_30d
+        FROM ${this.schema}.connection c
+        JOIN ${config.adminDb.tables.DATABASE} d ON d.database_id = c.database_id
+        JOIN ${config.adminDb.tables.USER} u ON u.user_id = c.user_id
+        WHERE u.username = $1
+        GROUP BY d.instance_id
+      ),
+      dbs AS (
+        SELECT instance_id, array_agg(name ORDER BY name) AS databases
+        FROM ${config.adminDb.tables.DATABASE}
+        GROUP BY instance_id
+      )
+      SELECT
+        i.instance_id,
+        i.name AS instance_name,
+        i.state,
+        o.name AS organization_name,
+        (pub.instance_id IS NOT NULL) AS public_user_enabled,
+        COALESCE(dbs.databases, ARRAY[]::text[]) AS databases,
+        logins.last_login,
+        COALESCE(logins.count_30d, 0) AS count_30d
+      FROM ${config.adminDb.tables.INSTANCE} i
+      LEFT JOIN ${config.adminDb.tables.ORGANIZATION} o ON o.organization_id = i.organization_id
+      LEFT JOIN pub ON pub.instance_id = i.instance_id
+      LEFT JOIN logins ON logins.instance_id = i.instance_id
+      LEFT JOIN dbs ON dbs.instance_id = i.instance_id
+      ORDER BY o.name, i.name`,
+      [config.pgInstance.publicRole.username]
+    );
+    return resp.rows;
+  }
+
   async getDatabases(opts={}) {
     let username = opts.username || config.pgInstance.publicRole.username;
     const params = [username];
@@ -897,6 +992,72 @@ class PgFarmAdminClient {
   }
 
   /**
+   * @method upsertMetricSnapshot
+   * @description upsert a single metric value snapshot. Called periodically by every
+   * metrics-enabled process; read back by administration's /metrics route.
+   *
+   * @param {Object} args
+   * @param {String} args.serviceInstanceId unique id of the reporting process (service name + hostname)
+   * @param {String} args.name prometheus metric name
+   * @param {String} args.type prometheus metric type (counter, gauge, etc)
+   * @param {String} args.help prometheus HELP text for the metric
+   * @param {String} args.labelsKey canonical stringified labels, used as part of the upsert key
+   * @param {Object} args.labels prometheus labels for this metric value
+   * @param {Number} args.value current metric value
+   *
+   * @returns {Promise<Object>}
+   */
+  upsertMetricSnapshot(args={}) {
+    return client.query(`
+      SELECT * FROM ${this.schema}.upsert_metric_snapshot($1, $2, $3, $4, $5, $6, $7)
+    `, [args.serviceInstanceId, args.name, args.type, args.help, args.labelsKey, args.labels, args.value]);
+  }
+
+  /**
+   * @method getMetricSnapshots
+   * @description get all current metric snapshots from every reporting process. Used to
+   * render administration's /metrics Prometheus page.
+   *
+   * @returns {Promise<Array>}
+   */
+  async getMetricSnapshots() {
+    let resp = await client.query(`SELECT * FROM ${this.schema}.metric_snapshot`);
+    return resp.rows;
+  }
+
+  /**
+   * @method purgeStaleMetricSnapshots
+   * @description delete metric snapshot rows that haven't been updated recently, ie the
+   * reporting process has crashed, been rescaled, or otherwise stopped pushing.
+   *
+   * @param {String} olderThan postgres interval string, eg '2 minutes'
+   * @returns {Promise<Object>}
+   */
+  purgeStaleMetricSnapshots(olderThan) {
+    return client.query(`
+      SELECT * FROM ${this.schema}.purge_stale_metric_snapshots($1::interval)
+    `, [olderThan]);
+  }
+
+  /**
+   * @method updateConnectionBytes
+   * @description record the lifetime byte totals for a proxy connection. Written once at
+   * connection close.
+   *
+   * @param {Object} args
+   * @param {String} args.sessionId session ID of the connection
+   * @param {Number} args.bytesIngress bytes sent from client to postgres
+   * @param {Number} args.bytesEgress bytes sent from postgres to client
+   *
+   * @returns {Promise<Object>}
+   */
+  updateConnectionBytes(args={}) {
+    return client.query(`
+      SELECT * FROM ${this.schema}.update_connection_bytes($1, $2, $3)
+    `, [args.sessionId, args.bytesIngress, args.bytesEgress]);
+  }
+
+  /**
    * @method createServiceAccount
    * @description Inserts a record into pgfarm.service_account linking the service account
    * user to its parent user.
@@ -963,6 +1124,386 @@ class PgFarmAdminClient {
       RETURNING last_rotated_at
     `, [serviceAccountUsername]);
     return resp.rows[0]?.last_rotated_at;
+  }
+
+
+  /**
+   * @method createBackupRecord
+   * @description Create a new instance backup/restore run record.
+   *
+   * @param {Object} record
+   * @param {String} record.instanceId instance id
+   * @param {String} record.type BACKUP or RESTORE
+   * @param {String} record.status RUNNING, COMPLETED, FAILED or SKIPPED.  Default RUNNING
+   * @param {String} record.trigger CRON, USER or ADMIN
+   * @param {String} record.requestedBy username of requestor
+   * @param {String} record.period YYYY-MM backup period
+   * @param {String} record.location gs:// url of the backup period folder
+   * @param {Boolean} record.customLocation true if location is a user supplied bucket
+   * @param {String} record.message optional message
+   *
+   * @returns {Promise<Object>} new record row
+   */
+  async createBackupRecord(record={}) {
+    let resp = await client.query(`
+      INSERT INTO ${config.adminDb.tables.INSTANCE_BACKUP}
+        (instance_id, type, status, trigger, requested_by, period, location, custom_location, message)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      RETURNING *
+    `, [
+      record.instanceId,
+      record.type || 'BACKUP',
+      record.status || 'RUNNING',
+      record.trigger,
+      record.requestedBy || null,
+      record.period,
+      record.location || null,
+      record.customLocation === true,
+      record.message || null
+    ]);
+    return resp.rows[0];
+  }
+
+  /**
+   * @method updateBackupRecord
+   * @description Update an instance backup record.  Only the provided properties are updated.
+   *
+   * @param {String} backupId instance_backup_id
+   * @param {Object} props column name/value pairs. Allowed: status, location, custom_location,
+   * job_name, db_size_bytes, dump_size_bytes, completed_at, message
+   *
+   * @returns {Promise<Object>} updated row
+   */
+  async updateBackupRecord(backupId, props={}) {
+    const allowed = ['status', 'location', 'custom_location', 'job_name', 'db_size_bytes',
+      'dump_size_bytes', 'completed_at', 'message'];
+
+    let sets = [], params = [];
+    for( let key in props ) {
+      if( !allowed.includes(key) ) {
+        throw new Error('Invalid backup record property: '+key);
+      }
+      params.push(props[key]);
+      sets.push(`${key} = $${params.length}`);
+    }
+    if( !sets.length ) return null;
+
+    params.push(backupId);
+    let resp = await client.query(`
+      UPDATE ${config.adminDb.tables.INSTANCE_BACKUP}
+      SET ${sets.join(', ')}
+      WHERE instance_backup_id = $${params.length}
+      RETURNING *
+    `, params);
+    return resp.rows[0];
+  }
+
+  /**
+   * @method getBackupRecord
+   * @description Get an instance backup record by id
+   *
+   * @param {String} backupId instance_backup_id
+   *
+   * @returns {Promise<Object|null>}
+   */
+  async getBackupRecord(backupId) {
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+      WHERE instance_backup_id = $1
+    `, [backupId]);
+    return resp.rows[0] || null;
+  }
+
+  /**
+   * @method getLastBackup
+   * @description Get the most recent backup record for an instance
+   *
+   * @param {String} instanceId instance id
+   * @param {Object} opts
+   * @param {String|Array<String>} opts.status filter by status(es)
+   * @param {String} opts.type BACKUP or RESTORE.  Default BACKUP
+   * @param {Array<String>} opts.trigger filter by trigger(s)
+   *
+   * @returns {Promise<Object|null>}
+   */
+  async getLastBackup(instanceId, opts={}) {
+    let params = [instanceId, opts.type || 'BACKUP'];
+    let where = ['instance_id = $1', 'type = $2'];
+
+    if( opts.status ) {
+      let status = Array.isArray(opts.status) ? opts.status : [opts.status];
+      params.push(status);
+      where.push(`status::text = ANY($${params.length})`);
+    }
+    if( opts.trigger ) {
+      let trigger = Array.isArray(opts.trigger) ? opts.trigger : [opts.trigger];
+      params.push(trigger);
+      where.push(`trigger::text = ANY($${params.length})`);
+    }
+
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+      WHERE ${where.join(' AND ')}
+      ORDER BY started_at DESC
+      LIMIT 1
+    `, params);
+    return resp.rows[0] || null;
+  }
+
+  /**
+   * @method getBackupHistory
+   * @description Get recent backup and restore records for an instance
+   *
+   * @param {String} instanceId instance id
+   * @param {Object} opts
+   * @param {Number} opts.limit max records.  Default 10
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getBackupHistory(instanceId, opts={}) {
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+      WHERE instance_id = $1
+      ORDER BY started_at DESC
+      LIMIT $2
+    `, [instanceId, opts.limit || 10]);
+    return resp.rows;
+  }
+
+  /**
+   * @method getRunningBackups
+   * @description Get all backup/restore records in the RUNNING state
+   *
+   * @param {Object} opts
+   * @param {String} opts.instanceId optional instance id filter
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getRunningBackups(opts={}) {
+    let params = [];
+    let where = `status = 'RUNNING'`;
+    if( opts.instanceId ) {
+      params.push(opts.instanceId);
+      where += ` AND instance_id = $1`;
+    }
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+      WHERE ${where}
+      ORDER BY started_at ASC
+    `, params);
+    return resp.rows;
+  }
+
+  /**
+   * @method getBackupConfig
+   * @description Get the backup configuration for an instance
+   *
+   * @param {String} instanceId instance id
+   *
+   * @returns {Promise<Object>} {gcs_path, updated_by, updated_at}.  gcs_path is null for the default bucket
+   */
+  async getBackupConfig(instanceId) {
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_BACKUP_CONFIG}
+      WHERE instance_id = $1
+    `, [instanceId]);
+    return resp.rows[0] || {instance_id: instanceId, gcs_path: null, updated_by: null, updated_at: null};
+  }
+
+  /**
+   * @method setBackupConfig
+   * @description Set the backup configuration for an instance
+   *
+   * @param {String} instanceId instance id
+   * @param {Object} opts
+   * @param {String|null} opts.gcsPath custom gs:// path or null for the default bucket
+   * @param {String} opts.updatedBy username making the change
+   *
+   * @returns {Promise<Object>}
+   */
+  async setBackupConfig(instanceId, opts={}) {
+    let resp = await client.query(`
+      INSERT INTO ${config.adminDb.tables.INSTANCE_BACKUP_CONFIG} (instance_id, gcs_path, updated_by, updated_at)
+      VALUES ($1, $2, $3, now())
+      ON CONFLICT (instance_id) DO UPDATE
+        SET gcs_path = EXCLUDED.gcs_path, updated_by = EXCLUDED.updated_by, updated_at = now()
+      RETURNING *
+    `, [instanceId, opts.gcsPath || null, opts.updatedBy || null]);
+    return resp.rows[0];
+  }
+
+  /**
+   * @method setInstanceUserPendingPasswords
+   * @description set the pending password for instance users.  Pending passwords are promoted
+   * with promoteInstanceUserPendingPasswords() once the instance has them.
+   *
+   * @param {String} instanceId instance id
+   * @param {Array} users [{username, password}]
+   *
+   * @returns {Promise<Number>} number of users updated
+   */
+  async setInstanceUserPendingPasswords(instanceId, users=[]) {
+    if( !users.length ) return 0;
+    let resp = await client.query(`
+      UPDATE ${config.adminDb.tables.INSTANCE_USER} iu
+      SET pending_password = v.password
+      FROM (SELECT unnest($2::text[]) AS username, unnest($3::text[]) AS password) v,
+        ${config.adminDb.tables.USER} u
+      WHERE iu.instance_id = $1 AND u.user_id = iu.user_id AND u.username = v.username
+    `, [instanceId, users.map(u => u.username), users.map(u => u.password)]);
+    return resp.rowCount;
+  }
+
+  /**
+   * @method promoteInstanceUserPendingPasswords
+   * @description make the pending passwords of an instance's users their current passwords
+   *
+   * @param {String} instanceId instance id
+   * @param {Array<String>} usernames optional, only promote these users
+   *
+   * @returns {Promise<Number>} number of users updated
+   */
+  async promoteInstanceUserPendingPasswords(instanceId, usernames=null) {
+    let args = [instanceId];
+    let userFilter = '';
+    if( usernames ) {
+      args.push(usernames);
+      userFilter = `AND iu.user_id IN (SELECT user_id FROM ${config.adminDb.tables.USER} WHERE username = ANY($2::text[]))`;
+    }
+    let resp = await client.query(`
+      UPDATE ${config.adminDb.tables.INSTANCE_USER} iu
+      SET password = pending_password, pending_password = NULL
+      WHERE iu.instance_id = $1 AND iu.pending_password IS NOT NULL ${userFilter}
+    `, args);
+    return resp.rowCount;
+  }
+
+  /**
+   * @method getPasswordRotation
+   * @description get the password rotation status for an instance
+   *
+   * @param {String} instanceId instance id
+   *
+   * @returns {Promise<Object>} {instance_id, due, rotated_at, last_attempt_at, last_error}
+   */
+  async getPasswordRotation(instanceId) {
+    let resp = await client.query(`
+      SELECT * FROM ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION}
+      WHERE instance_id = $1
+    `, [instanceId]);
+    return resp.rows[0] || {instance_id: instanceId, due: false, rotated_at: null, last_attempt_at: null, last_error: null};
+  }
+
+  /**
+   * @method updatePasswordRotation
+   * @description create or update the password rotation status for an instance
+   *
+   * @param {String} instanceId instance id
+   * @param {Object} opts
+   * @param {Boolean} opts.due rotation is due on next start
+   * @param {Date} opts.rotatedAt last successful rotation
+   * @param {Date} opts.lastAttemptAt last rotation attempt
+   * @param {String|null} opts.lastError last rotation error, null on success
+   *
+   * @returns {Promise<Object>}
+   */
+  async updatePasswordRotation(instanceId, opts={}) {
+    let current = await this.getPasswordRotation(instanceId);
+    let resp = await client.query(`
+      INSERT INTO ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION}
+        (instance_id, due, rotated_at, last_attempt_at, last_error, updated_at)
+      VALUES ($1, $2, $3, $4, $5, now())
+      ON CONFLICT (instance_id) DO UPDATE
+        SET due = EXCLUDED.due, rotated_at = EXCLUDED.rotated_at, last_attempt_at = EXCLUDED.last_attempt_at,
+          last_error = EXCLUDED.last_error, updated_at = now()
+      RETURNING *
+    `, [
+      instanceId,
+      opts.due !== undefined ? opts.due : current.due,
+      opts.rotatedAt !== undefined ? opts.rotatedAt : current.rotated_at,
+      opts.lastAttemptAt !== undefined ? opts.lastAttemptAt : current.last_attempt_at,
+      opts.lastError !== undefined ? opts.lastError : current.last_error
+    ]);
+    return resp.rows[0];
+  }
+
+  /**
+   * @method getPasswordRotationDue
+   * @description instances with a password rotation due that are running now
+   *
+   * @returns {Promise<Array<Object>>} [{instance_id, name, organization_id}]
+   */
+  async getPasswordRotationDue() {
+    let resp = await client.query(`
+      SELECT i.instance_id, i.name, i.organization_id, i.hostname, i.port
+      FROM ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION} r
+      JOIN ${config.adminDb.tables.INSTANCE} i ON i.instance_id = r.instance_id
+      WHERE r.due = true AND i.state = $1
+    `, [config.pgInstance.states.RUN]);
+    return resp.rows;
+  }
+
+  /**
+   * @method getPasswordRotationReport
+   * @description password rotation status for all instances
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getPasswordRotationReport() {
+    let resp = await client.query(`
+      SELECT i.instance_id, i.name AS instance_name, o.name AS organization_name, i.state,
+        r.due, r.rotated_at, r.last_attempt_at, r.last_error
+      FROM ${config.adminDb.tables.INSTANCE} i
+      LEFT JOIN ${config.adminDb.tables.ORGANIZATION} o ON o.organization_id = i.organization_id
+      LEFT JOIN ${config.adminDb.tables.INSTANCE_PASSWORD_ROTATION} r ON r.instance_id = i.instance_id
+      ORDER BY o.name, i.name
+    `);
+    return resp.rows;
+  }
+
+  /**
+   * @method getBackupReport
+   * @description Get a report of all instances with their backup configuration,
+   * last backup attempt and last successful backup.
+   *
+   * @returns {Promise<Array<Object>>}
+   */
+  async getBackupReport() {
+    let resp = await client.query(`
+      WITH last_attempt AS (
+        SELECT DISTINCT ON (instance_id) *
+        FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+        WHERE type = 'BACKUP'
+        ORDER BY instance_id, started_at DESC
+      ),
+      last_success AS (
+        SELECT DISTINCT ON (instance_id) *
+        FROM ${config.adminDb.tables.INSTANCE_BACKUP}
+        WHERE type = 'BACKUP' AND status = 'COMPLETED'
+        ORDER BY instance_id, started_at DESC
+      )
+      SELECT
+        i.instance_id,
+        i.name AS instance_name,
+        i.state,
+        o.name AS organization_name,
+        bc.gcs_path AS custom_gcs_path,
+        la.status AS last_status,
+        la.trigger AS last_trigger,
+        la.started_at AS last_started_at,
+        la.message AS last_message,
+        ls.completed_at AS last_success_at,
+        ls.location AS last_success_location,
+        ls.db_size_bytes AS last_db_size_bytes,
+        ls.dump_size_bytes AS last_dump_size_bytes
+      FROM ${config.adminDb.tables.INSTANCE} i
+      LEFT JOIN ${config.adminDb.tables.ORGANIZATION} o ON o.organization_id = i.organization_id
+      LEFT JOIN ${config.adminDb.tables.INSTANCE_BACKUP_CONFIG} bc ON bc.instance_id = i.instance_id
+      LEFT JOIN last_attempt la ON la.instance_id = i.instance_id
+      LEFT JOIN last_success ls ON ls.instance_id = i.instance_id
+      ORDER BY o.name, i.name
+    `);
+    return resp.rows;
   }
 
 }

@@ -139,6 +139,69 @@ class InstanceService extends BaseService {
     return this.store.data.actions.get(id);
   }
 
+  /**
+   * @method getPublicUser
+   * @description Get the public user status and permission summary for an instance
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   *
+   * @returns {Promise<Object>}
+   */
+  async getPublicUser(org, instance) {
+    let ido = {org, instance, action: 'public-user-get'};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/${org}/${instance}/public-user`,
+      fetchOptions: {
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onPublicUserUpdate(ido, {request}),
+      onLoad: payload => this.store.onPublicUserUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onPublicUserUpdate(ido, {error})
+    });
+
+    return this.store.data.publicUser.get(id);
+  }
+
+  /**
+   * @method setPublicUser
+   * @description Enable or disable (remove) the public user for an instance
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   * @param {Boolean} enabled true to enable, false to disable
+   * @param {Object} opts
+   * @param {Boolean} opts.dryRun optional.  if true, only return the planned changes
+   *
+   * @returns {Promise<Object>}
+   */
+  async setPublicUser(org, instance, enabled, opts={}) {
+    let action = (enabled ? 'public-user-enable' : 'public-user-disable')+(opts.dryRun ? '-dry-run' : '');
+    let ido = {org, instance, action};
+    let id = payload.getKey(ido);
+
+    let qs = {};
+    if( opts.dryRun ) qs.dryRun = 'true';
+
+    await this.request({
+      url: `${this.basePath}/${org}/${instance}/public-user`,
+      qs,
+      fetchOptions: {
+        method : enabled ? 'PUT' : 'DELETE',
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onPublicUserActionUpdate(ido, {request}),
+      onLoad: payload => this.store.onPublicUserActionUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onPublicUserActionUpdate(ido, {error})
+    });
+
+    return this.store.data.publicUserActions.get(id);
+  }
+
   async start(org, instance, opts) {
     let id = payload.getKey({org, instance});
 
@@ -220,6 +283,107 @@ class InstanceService extends BaseService {
     return this.store.data.priority.get(id);
   }
 
+  /**
+   * @method getBackupStatus
+   * @description Get the backup status for an instance: location config, last backup,
+   * running jobs, on demand backup rate limit and recent history
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   *
+   * @returns {Promise<Object>}
+   */
+  async getBackupStatus(org, instance) {
+    let ido = {org, instance};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/${org}/${instance}/backup`,
+      fetchOptions: {
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onBackupStatusUpdate(ido, {request}),
+      onLoad: payload => this.store.onBackupStatusUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onBackupStatusUpdate(ido, {error})
+    });
+
+    return this.store.data.backupStatus.get(id);
+  }
+
+  /**
+   * @method setBackupConfig
+   * @description Set (gcsPath) or clear (null) the custom gs:// backup location for an instance
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   * @param {String|null} gcsPath gs:// path, or null to use the PG Farm backup location
+   *
+   * @returns {Promise<Object>}
+   */
+  async setBackupConfig(org, instance, gcsPath) {
+    let ido = {org, instance, action: gcsPath ? 'backup-config-set' : 'backup-config-clear'};
+    let id = payload.getKey(ido);
+
+    let fetchOptions = {
+      method : gcsPath ? 'PUT' : 'DELETE',
+      headers: serviceUtils.authHeader()
+    };
+    if( gcsPath ) fetchOptions.body = {gcsPath};
+
+    await this.request({
+      url: `${this.basePath}/${org}/${instance}/backup/config`,
+      fetchOptions,
+      json: true,
+      onLoading: request => this.store.onBackupConfigUpdate(ido, {request}),
+      onLoad: payload => this.store.onBackupConfigUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onBackupConfigUpdate(ido, {error})
+    });
+
+    return this.store.data.backupConfig.get(id);
+  }
+
+  /**
+   * @method testBackupConfig
+   * @description Test that the PG Farm backup service account can use a custom gs:// backup
+   * location (bucket, region, write/read/delete a test file) without saving it
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   * @param {String} gcsPath gs:// path.  Optional, defaults to the saved custom location
+   *
+   * @returns {Promise<Object>}
+   */
+  async testBackupConfig(org, instance, gcsPath) {
+    let ido = {org, instance, action: 'backup-config-test', gcsPath: gcsPath || ''};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/${org}/${instance}/backup/config/test`,
+      fetchOptions: {
+        method : 'POST',
+        headers: serviceUtils.authHeader(),
+        body : gcsPath ? {gcsPath} : {}
+      },
+      json: true,
+      onLoading: request => this.store.onBackupConfigUpdate(ido, {request}),
+      onLoad: payload => this.store.onBackupConfigUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onBackupConfigUpdate(ido, {error})
+    });
+
+    return this.store.data.backupConfig.get(id);
+  }
+
+  /**
+   * @method backup
+   * @description Start a backup of an instance.  Instance admins are limited to one
+   * on demand backup per day.
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   *
+   * @returns {Promise<Object>}
+   */
   async backup(org, instance) {
     let id = payload.getKey({org, instance});
 
@@ -238,6 +402,15 @@ class InstanceService extends BaseService {
     return this.store.data.backup.get(id);
   }
 
+  /**
+   * @method archive
+   * @description Archive an instance (backup then stop).  PG Farm admin only.
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   *
+   * @returns {Promise<Object>}
+   */
   async archive(org, instance) {
     let id = payload.getKey({org, instance});
 
@@ -256,13 +429,32 @@ class InstanceService extends BaseService {
     return this.store.data.archive.get(id);
   }
 
-  async restore(org, instance) {
+  /**
+   * @method restore
+   * @description Restore an instance from a backup.  PG Farm admin only.
+   *
+   * @param {String} org organization name
+   * @param {String} instance instance name
+   * @param {Object} opts
+   * @param {String} opts.period optional YYYY-MM backup period.  Defaults to the last backup
+   * @param {String} opts.location optional full gs:// backup folder
+   * @param {String} opts.diskSize optional work disk size, ex: 50Gi
+   *
+   * @returns {Promise<Object>}
+   */
+  async restore(org, instance, opts={}) {
     let id = payload.getKey({org, instance});
+
+    let body = {};
+    for( let key of ['period', 'location', 'diskSize'] ) {
+      if( opts[key] ) body[key] = opts[key];
+    }
 
     await this.request({
       url: `${this.basePath}/${org}/${instance}/restore`,
       fetchOptions: {
         method : 'POST',
+        body,
         headers: serviceUtils.authHeader()
       },
       json: true,

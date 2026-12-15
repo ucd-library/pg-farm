@@ -115,6 +115,32 @@ class PgFarmTcpServer {
     return socket;
   }
 
+  /**
+   * @method unregisterConnection
+   * @description remove a socket from the server without closing the other sockets of its
+   * session, then destroy it.  Used when the proxy replaces a failed server socket (ex: retrying
+   * a login with an updated password).
+   *
+   * @param {Object} socket net socket
+   */
+  unregisterConnection(socket) {
+    let socketInfo = this.sockets.get(socket);
+    this.sockets.delete(socket);
+    this.metrics.socketsProperties?.delete(socket);
+
+    if( socketInfo ) {
+      let sessionInfo = this.sessions.get(socketInfo.session);
+      if( sessionInfo ) {
+        let index = sessionInfo.sockets.indexOf(socket);
+        if( index > -1 ) sessionInfo.sockets.splice(index, 1);
+      }
+    }
+
+    socket.removeAllListeners();
+    socket.on('error', () => {});
+    socket.destroy();
+  }
+
   setSocketProperties(socket, props) {
     this.metrics.setSocketProperties(socket, props);
   }

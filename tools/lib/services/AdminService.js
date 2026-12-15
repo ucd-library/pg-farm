@@ -74,6 +74,135 @@ class AdminService extends BaseService {
     return this.store.data.actions.get(id);
   }
 
+  /**
+   * @method publicUserReport
+   * @description Get the public user report for all instances
+   *
+   * @param {Object} opts
+   * @param {Boolean} opts.details optional.  include permission summary counts for running instances
+   *
+   * @returns {Promise<Object>}
+   */
+  async publicUserReport(opts={}) {
+    let ido = {action: 'public-user-report'+(opts.details ? '-details' : '')};
+    let id = payload.getKey(ido);
+
+    let qs = {};
+    if( opts.details ) qs.details = 'true';
+
+    await this.request({
+      url: `${this.basePath}/public-user-report`,
+      qs,
+      fetchOptions: {
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onPublicUserReportUpdate(ido, {request}),
+      onLoad: payload => this.store.onPublicUserReportUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onPublicUserReportUpdate(ido, {error})
+    });
+
+    return this.store.data.actions.get(id);
+  }
+
+  /**
+   * @method backupReport
+   * @description Get the backup report for all instances
+   *
+   * @returns {Promise<Object>}
+   */
+  async backupReport() {
+    let ido = {action: 'backup-report'};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/backups`,
+      fetchOptions: {
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onBackupReportUpdate(ido, {request}),
+      onLoad: payload => this.store.onBackupReportUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onBackupReportUpdate(ido, {error})
+    });
+
+    return this.store.data.actions.get(id);
+  }
+
+  /**
+   * @method runBackups
+   * @description Start the monthly backup of all instances now
+   *
+   * @returns {Promise<Object>}
+   */
+  async runBackups() {
+    let ido = {action: 'backup-run'};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/backups/run`,
+      fetchOptions: {
+        method : 'POST',
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onBackupRunUpdate(ido, {request}),
+      onLoad: payload => this.store.onBackupRunUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onBackupRunUpdate(ido, {error})
+    });
+
+    return this.store.data.actions.get(id);
+  }
+
+  /**
+   * @method passwordRotationReport
+   * @description Get the password rotation status for all instances
+   *
+   * @returns {Promise<Object>}
+   */
+  async passwordRotationReport() {
+    let ido = {action: 'password-rotation-report'};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/password-rotation`,
+      fetchOptions: {
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onPasswordRotationReportUpdate(ido, {request}),
+      onLoad: payload => this.store.onPasswordRotationReportUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onPasswordRotationReportUpdate(ido, {error})
+    });
+
+    return this.store.data.actions.get(id);
+  }
+
+  /**
+   * @method rotatePasswords
+   * @description Start the weekly password rotation of all instances now
+   *
+   * @returns {Promise<Object>}
+   */
+  async rotatePasswords() {
+    let ido = {action: 'password-rotation-run'};
+    let id = payload.getKey(ido);
+
+    await this.request({
+      url: `${this.basePath}/password-rotation/run`,
+      fetchOptions: {
+        method : 'POST',
+        headers: serviceUtils.authHeader()
+      },
+      json: true,
+      onLoading: request => this.store.onPasswordRotationRunUpdate(ido, {request}),
+      onLoad: payload => this.store.onPasswordRotationRunUpdate(ido, {payload: payload.body}),
+      onError: error => this.store.onPasswordRotationRunUpdate(ido, {error})
+    });
+
+    return this.store.data.actions.get(id);
+  }
+
   async updateUcdIamProfile(user) {
     let ido = {action: 'update-ucd-iam-profile', user};
     let id = payload.getKey(ido);

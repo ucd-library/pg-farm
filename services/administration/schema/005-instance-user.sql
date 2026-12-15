@@ -13,6 +13,11 @@ CREATE TABLE IF NOT EXISTS pgfarm.instance_user (
 );
 CREATE INDEX IF NOT EXISTS instance_user_username_idx ON pgfarm.instance_user(user_id);
 
+-- new password waiting to be applied to the instance by the pg-helper sidecar.  Set before
+-- the apply and promoted to password after it succeeds, so a failed apply can be retried
+-- and the gateway can try it during the short window of a rotation.
+ALTER TABLE pgfarm.instance_user ADD COLUMN IF NOT EXISTS pending_password text;
+
 CREATE OR REPLACE FUNCTION check_parent_user_id() RETURNS TRIGGER AS $$
 BEGIN
   IF NEW.type = 'SERVICE_ACCOUNT' AND NEW.parent_user_id IS NULL THEN
@@ -112,7 +117,8 @@ CREATE OR REPLACE VIEW pgfarm.instance_database_user AS
     iu.type as user_type,
     db.short_description,
     db.brand_color,
-    db.icon as database_icon
+    db.icon as database_icon,
+    iu.pending_password
   FROM pgfarm.instance i
   LEFT JOIN pgfarm.organization o ON o.organization_id = i.organization_id
   LEFT JOIN pgfarm.instance_user iu ON iu.instance_id = i.instance_id

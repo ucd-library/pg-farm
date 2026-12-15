@@ -18,9 +18,13 @@ class InstanceStore extends BaseStore {
       backup : new LruStore({name: 'instance.backup'}),
       archive : new LruStore({name: 'instance.archive'}),
       restore : new LruStore({name: 'instance.restore'}),
+      backupStatus : new LruStore({name: 'instance.backupStatus'}),
+      backupConfig : new LruStore({name: 'instance.backupConfig'}),
       resize : new LruStore({name: 'instance.resize'}),
       actions : new LruStore({name: 'instance.actions'}),
       syncUsers : new LruStore({name: 'instance.syncUsers'}),
+      publicUser : new LruStore({name: 'instance.publicUser'}),
+      publicUserActions : new LruStore({name: 'instance.publicUserActions'}),
     };
 
     this.events = {
@@ -36,9 +40,13 @@ class InstanceStore extends BaseStore {
       INSTANCE_BACKUP_UPDATE : 'instance-backup-update',
       INSTANCE_ARCHIVE_UPDATE : 'instance-archive-update',
       INSTANCE_RESTORE_UPDATE : 'instance-restore-update',
+      INSTANCE_BACKUP_STATUS_UPDATE : 'instance-backup-status-update',
+      INSTANCE_BACKUP_CONFIG_UPDATE : 'instance-backup-config-update',
       INSTANCE_RESIZE_UPDATE : 'instance-resize-update',
       INSTANCE_PRIORITY_UPDATE : 'instance-priority-update',
       INSTANCE_SYNC_USERS_UPDATE : 'instance-sync-users-update',
+      INSTANCE_PUBLIC_USER_UPDATE : 'instance-public-user-update',
+      INSTANCE_PUBLIC_USER_ACTION_UPDATE : 'instance-public-user-action-update',
     };
   }
 
@@ -146,6 +154,22 @@ class InstanceStore extends BaseStore {
     );
   }
 
+  onBackupStatusUpdate(ido, payload) {
+    this._set(
+      payloadUtils.generate(ido, payload),
+      this.data.backupStatus,
+      this.events.INSTANCE_BACKUP_STATUS_UPDATE
+    );
+  }
+
+  onBackupConfigUpdate(ido, payload) {
+    this._set(
+      payloadUtils.generate(ido, payload),
+      this.data.backupConfig,
+      this.events.INSTANCE_BACKUP_CONFIG_UPDATE
+    );
+  }
+
   onResizeUpdate(ido, payload) {
     this._set(
       payloadUtils.generate(ido, payload),
@@ -159,6 +183,22 @@ class InstanceStore extends BaseStore {
       payloadUtils.generate(ido, payload),
       this.data.syncUsers,
       this.events.INSTANCE_SYNC_USERS_UPDATE
+    );
+  }
+
+  onPublicUserUpdate(ido, payload) {
+    this._set(
+      payloadUtils.generate(ido, payload),
+      this.data.publicUser,
+      this.events.INSTANCE_PUBLIC_USER_UPDATE
+    );
+  }
+
+  onPublicUserActionUpdate(ido, payload) {
+    this._set(
+      payloadUtils.generate(ido, payload),
+      this.data.publicUserActions,
+      this.events.INSTANCE_PUBLIC_USER_ACTION_UPDATE
     );
   }
 

@@ -62,6 +62,10 @@ class ProxyConnection {
     // user information from pg farm database
     this.pgFarmUser = null;
 
+    // bytes proxied in each direction for this connection, for GCP egress attribution
+    this.bytesIngress = 0; // client -> postgres
+    this.bytesEgress = 0;  // postgres -> client (billable GCP egress)
+
     // original startup message for replaying startup message on reconnect
     this.startUpMsg = null;
     this.startUpMsgSent = false;
@@ -691,6 +695,13 @@ class ProxyConnection {
       let error = this.parseError(data);
       monitor.logProxyConnectionEvent(this, monitor.PROXY_EVENTS.ERROR_MESSAGE, error);
 
+      // during a password sync/rotation the instance may already have the new password
+      if( (this.handlingJwtAuth || this.awaitingReconnect) &&
+          error.CODE === this.ERROR_CODES.INVALID_PASSWORD &&
+          await this.retryWithUpdatedPassword() ) {
+        return;
+      }
+
       // if we have an error message and we are handinling jwt auth, send the error to the client
       if (this.handlingJwtAuth) {
         logger.error('PG Farm JWT connection error', {jsonPayload: error}, this.getConnectionInfo());
@@ -880,6 +891,9 @@ class ProxyConnection {
     }
 
     logger.info('Reconnect server detected, establishing connection', this.getConnectionInfo());
+
+    // the password may have been rotated while the instance was asleep
+    await this.refreshUserPassword();
 
     // the instance is back online, attempt to standard connection
     await this.createServerSocket(true);
@@ -1215,7 +1229,73 @@ class ProxyConnection {
       password = this.pgFarmUser.password;
     }
 
+    this.sentPassword = password;
     await this.sendPassword(password, this.serverSocket);
+  }
+
+  /**
+   * @method refreshUserPassword
+   * @description reload the password the proxy sends for the instance login user.  Errors are
+   * ignored, the current password is kept.
+   *
+   * @returns {Promise<void>}
+   */
+  async refreshUserPassword() {
+    if( config.proxy.password.type !== 'pg' || !this.pgFarmUser ) return;
+    try {
+      let user = await userModel.get(this.ctx, this.startupProperties.user);
+      if( user?.password ) this.pgFarmUser.password = user.password;
+    } catch(e) {
+      logger.warn('Unable to refresh user password', e.message, this.getConnectionInfo());
+    }
+  }
+
+  /**
+   * @method retryWithUpdatedPassword
+   * @description called when the instance rejects the password the proxy sent for the user.
+   * During a password sync or rotation the new password is applied to the instance just before
+   * it becomes the current password in the admin database, so a login in that window sends
+   * the old password.  Reload the user and, if the pending or current password differs from
+   * the one that was sent, open a new server connection and log in with it.  Only one retry
+   * per connection.
+   *
+   * @returns {Promise<Boolean>} true if a new server connection was started
+   */
+  async retryWithUpdatedPassword() {
+    if( this.passwordRetried || config.proxy.password.type !== 'pg' ) {
+      return false;
+    }
+    this.passwordRetried = true;
+
+    // detach the failed server socket so its close doesn't close the client or put the
+    // connection in sleep mode
+    let failedSocket = this.serverSocket;
+    this.serverSocket = null;
+    if( failedSocket ) {
+      this.server.unregisterConnection(failedSocket);
+    }
+
+    let user;
+    try {
+      user = await userModel.get(this.ctx, this.startupProperties.user);
+    } catch(e) {
+      return false;
+    }
+
+    let password = [user.pending_password, user.password]
+      .find(p => p && p !== this.sentPassword);
+    if( !password ) {
+      return false;
+    }
+
+    logger.info('Instance rejected the user password, retrying with the updated password', this.getConnectionInfo());
+    monitor.logProxyConnectionEvent(this, monitor.PROXY_EVENTS.SEND_PASSWORD, {retry: true});
+
+    this.pgFarmUser.password = password;
+    // reconnects always resend the startup message, see _onServerSocketConnect()
+    if( !this.awaitingReconnect ) this.startUpMsgSent = false;
+    await this.createServerSocket(true);
+    return true;
   }
 
   /**
@@ -1374,6 +1454,14 @@ class ProxyConnection {
    */
   writeAndWait(socket, data) {
     let isServerSocket = (socket === this.serverSocket);
+
+    let byteLength = Buffer.byteLength(data);
+    if( isServerSocket ) {
+      this.bytesIngress += byteLength;
+    } else {
+      this.bytesEgress += byteLength;
+    }
+    monitor.onBytes(isServerSocket ? 'ingress' : 'egress', byteLength, this.pgFarmUser);
 
     // determine which socket is being used
     // only required for debug logging

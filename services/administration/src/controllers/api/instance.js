@@ -1,9 +1,9 @@
 import {Router} from 'express';
-import {admin as model, instance as instanceModel, backup, database} from '../../../../models/index.js';
+import {admin as model, instance as instanceModel, backup, database, publicUser, passwordRotation} from '../../../../models/index.js';
+import config from '../../../../lib/config.js';
 import keycloak from '../../../../lib/keycloak.js';
 import client from '../../../../lib/pg-admin-client.js';
 import handleError from '../handle-errors.js';
-import remoteExec from '../../../../lib/pg-helper-remote-exec.js';
 import {middleware as contextMiddleware, requireContext} from '../../../../lib/context.js';
 import isInstanceAlive from '../middleware/instance-alive.js';
 
@@ -45,6 +45,9 @@ router.get('/:organization/:instance',
         updated_at: d.updated_at
       }));
 
+    resp.publicUserEnabled = await client.isPublicUserEnabled(resp.instance_id);
+    resp.lastBackup = await backup.getLastBackupSummary(resp.instance_id);
+
     let lastEvent = await client.getLastDatabaseEvent(resp.instance_id);
     if( lastEvent ) {
       resp.lastDatabaseEvent = {
@@ -70,6 +73,7 @@ router.post('/',
   keycloak.protect('admin'),
   async (req, res) => {
   try {
+    let result = await instanceModel.create(req.context, req.body);
     res.status(201).json(result);
   } catch(e) {
     handleError(res, e);
@@ -85,6 +89,10 @@ router.put('/:organization/:instance/user/:user',
   try {
     let user = req.params.user;
     let parent = req.query.parent;
+
+    if( user === config.pgInstance.publicRole.username ) {
+      return res.status(400).json({message: reservedPublicUserMessage()});
+    }
 
     // do not let api create special users, for now
     let type = req.query.type || 'USER';
@@ -129,6 +137,10 @@ router.delete('/:organization/:instance/user/:user',
   try {
     let user = req.params.user;
 
+    if( user === config.pgInstance.publicRole.username ) {
+      return res.status(400).json({message: reservedPublicUserMessage()});
+    }
+
     if( user === (req.user.username || req.user.preferred_username) ) {
       throw new Error('Cannot delete yourself');
     }
@@ -137,6 +149,66 @@ router.delete('/:organization/:instance/user/:user',
     res.status(204).json({success});
   } catch(e) {
     handleError(res, e);
+  }
+});
+
+/**
+ * @function reservedPublicUserMessage
+ * @description Error message for attempts to add/remove the reserved public user
+ * through the generic user routes.
+ *
+ * @returns {String}
+ */
+function reservedPublicUserMessage() {
+  return `The ${config.pgInstance.publicRole.username} user is reserved. `+
+    `Use the /public-user endpoint (pgfarm instance public-user) to enable or disable it.`;
+}
+
+/** Public user status and permission summary **/
+router.get('/:organization/:instance/public-user',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  async (req, res) => {
+  try {
+    let summary = await publicUser.getPermissionSummary(req.context);
+    res.json(summary);
+  } catch(e) {
+    handleError(res, e);
+  }
+});
+
+/** Enable public user.  ?dryRun=true returns planned steps only **/
+router.put('/:organization/:instance/public-user',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  isInstanceAlive(),
+  async (req, res) => {
+  try {
+    let result = await publicUser.enable(req.context, {
+      dryRun : req.query.dryRun === 'true'
+    });
+    res.json(result);
+  } catch(e) {
+    handleError(res, e, e.result);
+  }
+});
+
+/** Disable (remove) public user.  ?dryRun=true returns permission summary and planned steps only **/
+router.delete('/:organization/:instance/public-user',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  isInstanceAlive(),
+  async (req, res) => {
+  try {
+    let result = await publicUser.disable(req.context, {
+      dryRun : req.query.dryRun === 'true'
+    });
+    res.json(result);
+  } catch(e) {
+    handleError(res, e, e.result);
   }
 });
 
@@ -198,21 +270,6 @@ router.patch('/:organization/:instance/priority/:priority',
   }
 });
 
-router.post('/:organization/:instance/backup',
-  contextMiddleware,
-  requireContext('organization', 'instance'),
-  keycloak.protect('admin'),
-  isInstanceAlive(),
-  async (req, res) => {
-  try {
-    let resp = await remoteExec(req.context.instance.hostname, '/backup');
-
-    res.status(resp.status).send(await resp.text());
-  } catch(e) {
-    handleError(res, e);
-  }
-});
-
 router.post('/:organization/:instance/sync-users',
   contextMiddleware,
   requireContext('organization', 'instance'),
@@ -221,50 +278,168 @@ router.post('/:organization/:instance/sync-users',
   async (req, res) => {
   try {
 
-    let result = await instanceModel.remoteSyncUsers(req.context,
-      req.query['update-passwords'] === 'true',
-      req.query['hard-reset'] === 'true'
-    );
+    let rotate = req.query['update-passwords'] === 'true';
+    let restartPgRest = req.query['hard-reset'] === 'true' ? true : undefined;
 
+    // a rotation is recorded in the password rotation status, a plain sync is not
+    let result = rotate ?
+      await passwordRotation.rotate(req.context, {restartPgRest}) :
+      await instanceModel.syncUsers(req.context, {restartPgRest});
 
-    let status = 0;
-    result.forEach(r => {
-      if( r.response.status > status ) {
-        status = r.response.status;
-      }
-    });
-
-    res.status(status).json(result);
+    res.json(result);
   } catch(e) {
     handleError(res, e);
   }
 });
 
+/**
+ * @function handleBackupError
+ * @description send backup model errors with their http status code (rate limit,
+ * conflict, validation), otherwise fall back to the default error handler.
+ *
+ * @param {Object} res express response
+ * @param {Error} e error
+ *
+ * @returns {void}
+ */
+function handleBackupError(res, e) {
+  if( e instanceof backup.BackupError ) {
+    return res.status(e.status).json({message: e.message});
+  }
+  handleError(res, e);
+}
+
+/**
+ * @function isPgFarmAdmin
+ * @description true if the requestor has the pgfarm admin role
+ *
+ * @param {Object} req express request
+ *
+ * @returns {Boolean}
+ */
+function isPgFarmAdmin(req) {
+  return (req.user?.roles || []).includes('admin');
+}
+
+/** Backup status: location config, last backup, running jobs and history **/
+router.get('/:organization/:instance/backup',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  async (req, res) => {
+  try {
+    let resp = await backup.getStatus(req.context);
+    if( !isPgFarmAdmin(req) ) {
+      resp.userBackup.rateLimited = true;
+      backup.redactDefaultLocation(resp);
+    } else {
+      resp.userBackup = {allowed: true, nextAllowedAt: null, rateLimited: false};
+    }
+    res.json(resp);
+  } catch(e) {
+    handleBackupError(res, e);
+  }
+});
+
+/** Set a custom gs:// backup location.  Body: {gcsPath} **/
+router.put('/:organization/:instance/backup/config',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  async (req, res) => {
+  try {
+    let gcsPath = req.body?.gcsPath;
+    if( !gcsPath ) {
+      return res.status(400).json({message: 'gcsPath is required.  Use DELETE to revert to the PG Farm backup location.'});
+    }
+    let resp = await backup.setConfig(req.context, gcsPath);
+    if( !isPgFarmAdmin(req) ) backup.redactDefaultLocation(resp);
+    res.json(resp);
+  } catch(e) {
+    handleBackupError(res, e);
+  }
+});
+
+/** Test access to a custom gs:// backup location without saving it.  Body: {gcsPath},
+ * defaults to the saved custom location **/
+router.post('/:organization/:instance/backup/config/test',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  async (req, res) => {
+  try {
+    let resp = await backup.testLocation(req.context, req.body?.gcsPath);
+    res.json(resp);
+  } catch(e) {
+    handleBackupError(res, e);
+  }
+});
+
+/** Revert to the PG Farm default backup location **/
+router.delete('/:organization/:instance/backup/config',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  async (req, res) => {
+  try {
+    let resp = await backup.setConfig(req.context, null);
+    if( !isPgFarmAdmin(req) ) backup.redactDefaultLocation(resp);
+    res.json(resp);
+  } catch(e) {
+    handleBackupError(res, e);
+  }
+});
+
+/** Start a backup.  Instance admins are rate limited, pgfarm admins are not **/
+router.post('/:organization/:instance/backup',
+  contextMiddleware,
+  requireContext('organization', 'instance'),
+  keycloak.protect('instance-admin'),
+  async (req, res) => {
+  try {
+    let {record, promise} = await backup.backup(req.context, {
+      trigger : isPgFarmAdmin(req) ? 'ADMIN' : 'USER'
+    });
+    promise.catch(() => {}); // errors are recorded on the backup record
+    let resp = backup._formatRecord(record);
+    if( !isPgFarmAdmin(req) ) backup.redactDefaultLocation(resp);
+    res.status(202).json(resp);
+  } catch(e) {
+    handleBackupError(res, e);
+  }
+});
+
+/** Archive an instance: backup to the archive folder then stop in the ARCHIVE state **/
 router.post('/:organization/:instance/archive',
   contextMiddleware,
   requireContext('organization', 'instance'),
   keycloak.protect('admin'),
-  isInstanceAlive(),
   async (req, res) => {
   try {
-    let {instance, organization} = req.context;
-    let resp = await backup.remoteArchive(instance.name, organization.name);
-    res.status(resp.status).send(await resp.text());
+    let {record, promise} = await backup.archive(req.context);
+    promise.catch(() => {});
+    res.status(202).json(backup._formatRecord(record));
   } catch(e) {
-    handleError(res, e);
+    handleBackupError(res, e);
   }
 });
 
+/** Restore an instance.  Body: {period, location, diskSize} all optional, defaults to the last backup **/
 router.post('/:organization/:instance/restore',
   contextMiddleware,
   requireContext('organization', 'instance'),
   keycloak.protect('admin'),
   async (req, res) => {
   try {
-    let resp = await model.restoreInstance(req.context);
-    res.status(resp.status).send(await resp.text());
+    let {record, promise} = await model.restoreInstance(req.context, {
+      period : req.body?.period,
+      location : req.body?.location,
+      diskSize : req.body?.diskSize
+    });
+    promise.catch(() => {});
+    res.status(202).json(backup._formatRecord(record));
   } catch(e) {
-    handleError(res, e);
+    handleBackupError(res, e);
   }
 });
 
